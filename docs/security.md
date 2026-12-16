@@ -54,8 +54,14 @@ step count and zero policy violations.
 
 ## Known production hardening TODOs
 
-- Postgres-backed user/task/memory repositories + `AsyncPostgresSaver`
-  checkpoints (interfaces already match; dev uses in-memory stores).
+- Postgres-backed user/task/memory repositories (interfaces already match;
+  dev uses in-memory stores). **Done:** checkpointer factory
+  (`app/agent/checkpointer.py` — MemorySaver in dev, PostgresSaver in prod
+  with loud fallback), Redis-backed rate limiter seam
+  (`app/security/ratelimit.py`), and the redacting audit log
+  (`app/audit`) wired into auth/task/takeover/voice events.
 - DNS-pinning egress proxy for `accessAPI`/search fetches.
-- Signed macOS builds: Apple Developer ID + notarization + Sparkle/TS
-  auto-update; Windows adapter (`SendInput` tag, UI Automation, DXGI).
+- Signed macOS builds: Apple Developer ID + notarization (see
+  `.github/workflows/release.yml`, activates when Apple secrets are set)
+  + auto-update; Windows adapter beyond the current seam
+  (`os_adapter/windows.py`: SendInput tag, UI Automation, DXGI).

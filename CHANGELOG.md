@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Added
+- Production wiring: Postgres checkpointer factory with MemorySaver fallback, Redis-backed rate-limiter seam, redacting audit log on auth/task/takeover/voice events.
+- Windows OS-adapter seam behind the common `OSAdapter` interface + Electron→daemon stdin control channel (`handle_control_line`).
+- macOS release workflow (electron-builder DMG, optional signing/notarization when Apple secrets are configured).
 - FastAPI + LangGraph agentic engine (Observe→Plan→Reason→Policy→Dispatch→Verify) with checkpointed human-takeover and Tier-2 approval interrupts.
 - macOS local daemon: `0xA1A9E47`-tagged HID control, hardware takeover hook (hover plane / cursor-fight / panic hotkey / voice stop), accessibility-tree + screen capture seam, workspace-jailed PTY terminal, `openpyxl` Excel builder, Playwright browser step, local PII redactor and independent policy gate.
 - Electron desktop shell with transparent Takeover Plane overlay, tray, global panic shortcuts and Python sidecar supervision; React + TypeScript + Vite desktop UI.

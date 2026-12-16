@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from contextlib import asynccontextmanager
 
 from autocompute_protocol.messages import ControlState, StreamEvent, TakeoverReason
@@ -30,11 +29,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.agent import llm as llm_mod
-from app.agent.graph import Command, get_graph, pending_interrupt, thread_config
+from app.agent.checkpointer import build_graph_with_settings
+from app.agent.graph import Command, pending_interrupt, thread_config
+from app.audit import audit_log
 from app.config import Settings, get_settings
 from app.memory import memory_store
 from app.security import auth as auth_mod
 from app.security.policy import detect_injection
+from app.security.ratelimit import get_rate_limiter
 from app.tasks import TaskRecord, TaskStatus, task_store
 from app.ws.dispatcher import make_dispatcher, make_observe_fn
 from app.ws.manager import TaskSession, manager
@@ -49,25 +51,8 @@ def is_voice_stop(transcript: str) -> bool:
     return text in VOICE_STOP_WORDS or any(text.startswith(w + " ") or text == w for w in VOICE_STOP_WORDS)
 
 
-# --- tiny per-IP token bucket for auth (dev; Redis in production) ----------
-class _RateLimiter:
-    def __init__(self, limit: int = 10, window: float = 60.0) -> None:
-        self.limit = limit
-        self.window = window
-        self._hits: dict[str, list[float]] = {}
-
-    def allow(self, key: str) -> bool:
-        now = time.monotonic()
-        hits = [t for t in self._hits.get(key, []) if now - t < self.window]
-        if len(hits) >= self.limit:
-            self._hits[key] = hits
-            return False
-        hits.append(now)
-        self._hits[key] = hits
-        return True
-
-
-_auth_limiter = _RateLimiter()
+# Auth rate limiter: in-memory in dev, Redis-backed in production.
+_auth_limiter = get_rate_limiter()
 
 
 # --- request/response schemas ----------------------------------------------
@@ -118,7 +103,7 @@ async def run_task_graph(*, task_id: str, user_id: str, goal: str,
     record.status = TaskStatus.RUNNING
     record.control_state = ControlState.AI_ACTIVE.value
 
-    graph = get_graph()
+    graph = build_graph_with_settings()
     config = thread_config(task_id, dispatcher=make_dispatcher(session, user_id=user_id),
                            observe_fn=make_observe_fn(session))
     initial = {
@@ -219,12 +204,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # -- auth -----------------------------------------------------------------
     @app.post("/api/auth/login")
     async def login(body: LoginRequest, request: Request) -> dict:
-        client = request.client.host if request.client else "unknown"
-        if not _auth_limiter.allow(client):
+        client_ip = request.client.host if request.client else "unknown"
+        if hasattr(_auth_limiter, "allow_async"):
+            allowed = await _auth_limiter.allow_async(client_ip)
+        else:
+            allowed = _auth_limiter.allow(client_ip)
+        if not allowed:
             raise HTTPException(status_code=429, detail="too_many_attempts")
         user = auth_mod.authenticate(body.email, body.password)
         if user is None:
+            audit_log.record(user_id="anonymous", event="auth.login_failed",
+                             detail=f"email={body.email} ip={client_ip}")
             raise HTTPException(status_code=401, detail="invalid_credentials")
+        audit_log.record(user_id=user["id"], event="auth.login_success",
+                         detail=f"ip={client_ip}")
         token = auth_mod.create_access_token(
             user_id=user["id"], email=user["email"], device_id=body.device_id)
         return {"access_token": token, "token_type": "bearer",
@@ -250,6 +243,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def create_task(body: TaskCreate, request: Request) -> dict:
         user = require_user(request)
         record = task_store.create(user_id=user["user_id"], goal=body.goal)
+        audit_log.record(user_id=user["user_id"], event="task.created",
+                         task_id=record.task_id, detail=body.goal)
         manager.session(record.task_id, user["user_id"], body.device_id or user.get("device_id"))
         asyncio.create_task(run_task_graph(task_id=record.task_id, user_id=user["user_id"],
                                            goal=body.goal, device_id=body.device_id))
@@ -275,6 +270,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if record is None:
             raise HTTPException(status_code=404, detail="task_not_found")
         session = manager.get_session(task_id)
+        audit_log.record(user_id=user["user_id"], event="task.resume",
+                         task_id=task_id, detail=f"approved={body.approved}")
         ok = _resolve_resume(session, {
             "approved": body.approved,
             "approval_token": body.approval_token or auth_mod.device_token_for(user["user_id"], "resume"),
@@ -291,6 +288,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="task_not_found")
         session = manager.session(task_id, user["user_id"])
         session.arm_takeover()
+        audit_log.record(user_id=user["user_id"], event="task.takeover", task_id=task_id)
         record.status = TaskStatus.HUMAN_TAKEOVER
         record.control_state = ControlState.HUMAN_TAKEOVER.value
         return {"task_id": task_id, "state": "human_takeover",
@@ -304,6 +302,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="task_not_found")
         session = manager.session(task_id, user["user_id"])
         if is_voice_stop(body.transcript):
+            audit_log.record(user_id=user["user_id"], event="task.voice_stop",
+                             task_id=task_id, detail=body.transcript)
             session.arm_takeover()
             record.status = TaskStatus.HUMAN_TAKEOVER
             record.control_state = ControlState.HUMAN_TAKEOVER.value

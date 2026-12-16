@@ -30,7 +30,7 @@ from autocompute_protocol.messages import (
 from autocompute_daemon.audio import classify_voice
 from autocompute_daemon.config import DaemonConfig
 from autocompute_daemon.executor import DaemonExecutor
-from autocompute_daemon.os_adapter.macos import MacOSAdapter
+from autocompute_daemon.os_adapter import get_adapter
 from autocompute_daemon.os_adapter.takeover import TakeoverMonitor
 from autocompute_daemon.perception import sanitize_observation
 
@@ -38,10 +38,10 @@ log = logging.getLogger("autocompute.daemon")
 
 
 class Daemon:
-    def __init__(self, *, config: DaemonConfig | None = None, token: str = "") -> None:
+    def __init__(self, *, config: DaemonConfig | None = None, token: str = "", adapter=None) -> None:
         self.config = config or DaemonConfig()
         self.token = token
-        self.adapter = MacOSAdapter()
+        self.adapter = adapter if adapter is not None else get_adapter()
         self.monitor = TakeoverMonitor(
             fight_threshold_px=self.config.cursor_fight_threshold_px,
             plane_height_px=self.config.takeover_plane_height_px,
@@ -75,6 +75,27 @@ class Daemon:
             self._handle_physical_event("voice_stop", 0, 0)
         return payload
 
+    def handle_control_line(self, line: str) -> bool:
+        """Handle one Electron control line. Returns True if understood.
+
+        Lines are JSON: {"type":"takeover","reason":"hover"|"panic"} or
+        {"type":"voice_transcript","transcript":"...","task_id":"..."}.
+        """
+        text = (line or "").strip()
+        if not text:
+            return False
+        try:
+            msg = json.loads(text)
+        except json.JSONDecodeError:
+            return False
+        if msg.get("type") == "takeover":
+            self._handle_physical_event("hover", 0, 0)
+            return True
+        if msg.get("type") == "voice_transcript":
+            self.handle_voice_transcript(str(msg.get("transcript", "")), msg.get("task_id"))
+            return True
+        return False
+
     # -- websocket loop --------------------------------------------------------
     async def run(self) -> None:
         import websockets
@@ -83,7 +104,9 @@ class Daemon:
         qs = f"token={self.token}&device_id={self.config.device_id}"
         full_url = f"{url}{'&' if '?' in url else '?'}{qs}"
         self._send = asyncio.Queue()
-        self.adapter.install_hook(self._handle_physical_event)  # device-local, best-effort
+        install_hook = getattr(self.adapter, "install_hook", None)
+        if install_hook is not None:
+            install_hook(self._handle_physical_event)  # device-local, best-effort
         async with websockets.connect(full_url, max_size=8 * 1024 * 1024) as ws:
             log.info("connected to AutoCompute cloud (agent tag %#x)", AGENT_EVENT_TAG)
 
@@ -117,18 +140,7 @@ class Daemon:
                     line = await asyncio.to_thread(sys.stdin.readline)
                     if not line:
                         return
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        msg = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if msg.get("type") == "takeover":
-                        self._handle_physical_event("hover", 0, 0)
-                    elif msg.get("type") == "voice_transcript":
-                        self.handle_voice_transcript(str(msg.get("transcript", "")),
-                                                     msg.get("task_id"))
+                    self.handle_control_line(line)
 
             await asyncio.gather(sender(), receiver(), stdin_watcher())
 

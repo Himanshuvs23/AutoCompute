@@ -1,0 +1,71 @@
+# Release: build (and optionally sign/notarize) the macOS desktop app.
+#
+# Trigger: push a semver tag, e.g. `git tag v0.2.0 && git push origin v0.2.0`
+#
+# Signing/notarization activate only when these secrets are configured:
+#   CSC_LINK, CSC_KEY_PASSWORD       (Developer ID application certificate)
+#   APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID  (notarization)
+# Without them the workflow still produces an unsigned DMG artifact.
+name: Release (macOS)
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+jobs:
+  build-mac:
+    runs-on: macos-latest
+    # Skip the real Electron binary download cost only for typecheck jobs;
+    # packaging needs the binary, so this workflow downloads it normally.
+    env:
+      CSC_LINK: ${{ secrets.CSC_LINK }}
+      CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop-ui/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Build desktop UI
+        run: |
+          npm ci --prefix apps/desktop-ui
+          npm run build --prefix apps/desktop-ui
+
+      - name: Install daemon (macOS extras) for sidecar packaging check
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -e ./packages/protocol/python -e "./apps/local-daemon[macos]"
+          .venv/bin/python -m autocompute_daemon.main --demo
+
+      - name: Install Electron app deps
+        run: npm install --prefix apps/desktop-electron
+
+      - name: Package with electron-builder
+        run: npm run dist --prefix apps/desktop-electron
+        working-directory: apps/desktop-electron
+
+      - name: Notarize (only when Apple credentials are configured)
+        if: ${{ secrets.APPLE_ID != '' }}
+        run: |
+          xcrun notarytool submit apps/desktop-electron/release/*.dmg \
+            --apple-id "${{ secrets.APPLE_ID }}" \
+            --password "${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}" \
+            --team-id "${{ secrets.APPLE_TEAM_ID }}" --wait
+          xcrun stapler staple apps/desktop-electron/release/*.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: autocompute-macos-${{ github.ref_name }}
+          path: |
+            apps/desktop-electron/release/*.dmg
+            apps/desktop-electron/release/*.zip
+          if-no-files-found: error
