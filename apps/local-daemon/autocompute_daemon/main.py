@@ -107,7 +107,30 @@ class Daemon:
                     elif mtype == "takeover_request":
                         self.monitor.active = False
 
-            await asyncio.gather(sender(), receiver())
+            async def stdin_watcher() -> None:
+                """Electron -> daemon control lines (takeover hover/panic).
+
+                Lines are JSON: {"type":"takeover","reason":"hover"|"panic"}
+                or {"type":"voice_transcript","transcript":"..."}.
+                """
+                while True:
+                    line = await asyncio.to_thread(sys.stdin.readline)
+                    if not line:
+                        return
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        msg = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if msg.get("type") == "takeover":
+                        self._handle_physical_event("hover", 0, 0)
+                    elif msg.get("type") == "voice_transcript":
+                        self.handle_voice_transcript(str(msg.get("transcript", "")),
+                                                     msg.get("task_id"))
+
+            await asyncio.gather(sender(), receiver(), stdin_watcher())
 
     async def run_demo(self) -> None:
         """Headless smoke demo: capture + one simulated open-settings-free step."""

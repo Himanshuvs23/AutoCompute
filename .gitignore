@@ -30,3 +30,8 @@ AIWorkspace/
 generated/
 *.log
 .DS_Store
+
+# Electron/npm local caches
+._cache/
+*.code-workspace
+*.tsbuildinfo

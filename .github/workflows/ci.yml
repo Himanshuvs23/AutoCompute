@@ -1,0 +1,57 @@
+# CI: lint + unit tests + security/task evals gate every PR.
+# Desktop UI build and Electron typecheck run here too; signed macOS
+# packaging (electron-builder + notarization) runs in the release workflow
+# on a tagged build with Apple credentials configured as secrets.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install (protocol + api + daemon)
+        run: |
+          pip install -e ./packages/protocol/python -e "./services/api[dev]" -e "./apps/local-daemon[dev]"
+      - name: Lint (ruff)
+        run: ruff check services/api apps/local-daemon evals packages/protocol/python
+      - name: Tests + security/task evals
+        run: pytest -q
+
+  desktop-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop-ui/package-lock.json
+      - run: npm ci --prefix apps/desktop-ui
+      - run: npm run build --prefix apps/desktop-ui
+      - name: Protocol (TypeScript) build
+        run: |
+          npm install --prefix packages/protocol/ts --ignore-scripts
+          npm run build --prefix packages/protocol/ts
+
+  desktop-electron:
+    # Typecheck only in CI: the Electron binary + builder packaging run in
+    # the signed release workflow (macOS runner with Apple credentials).
+    runs-on: ubuntu-latest
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --prefix apps/desktop-electron --ignore-scripts
+      - run: npm run typecheck --prefix apps/desktop-electron

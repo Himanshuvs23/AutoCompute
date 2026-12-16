@@ -1,0 +1,30 @@
+{
+  "name": "autocompute-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "AutoCompute desktop app: Electron shell + Python macOS sidecar daemon",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "npm run build && electron .",
+    "dist": "npm run build && electron-builder"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.0",
+    "typescript": "^5.7.0"
+  },
+  "build": {
+    "appId": "com.autocompute.desktop",
+    "productName": "AutoCompute",
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": ["dmg", "zip"],
+      "hardenedRuntime": true
+    },
+    "files": ["dist/**", "src/takeover-plane.html", "package.json"]
+  }
+}

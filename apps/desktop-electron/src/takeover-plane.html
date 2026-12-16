@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'" />
+    <title>AutoCompute Takeover Plane</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+      /* The plane is the top 8px of the screen plus this pill.
+         Hovering either instantly yields control to the human. */
+      #plane { position: fixed; inset: 0 0 auto 0; height: 8px; background: rgba(37, 99, 235, 0.55); }
+      #pill {
+        position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
+        background: rgba(15, 23, 42, 0.92); color: #e6edf7;
+        border: 1px solid rgba(37, 99, 235, 0.8); border-radius: 999px;
+        padding: 6px 14px; font: 600 12px -apple-system, BlinkMacSystemFont, sans-serif;
+        user-select: none; white-space: nowrap;
+      }
+      #pill .dot { color: #60a5fa; }
+    </style>
+  </head>
+  <body>
+    <div id="plane" aria-hidden="true"></div>
+    <div id="pill" role="status"><span class="dot">●</span> AutoCompute is active — hover here or press Esc twice to take control</div>
+    <script>
+      // Electron forwards mouse events to this renderer even though the
+      // window ignores them (setIgnoreMouseEvents(true, { forward: true })).
+      window.addEventListener("mousemove", (event) => {
+        if (event.clientY < 8) {
+          window.autocompute?.hoverTakeoverPlane();
+        }
+      });
+      document.getElementById("pill").addEventListener("mouseenter", () => {
+        window.autocompute?.hoverTakeoverPlane();
+      });
+      document.getElementById("pill").addEventListener("click", () => {
+        window.autocompute?.clickTakeoverPlane();
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,63 @@
+# AutoCompute production-like local stack.
+# macOS daemon + Electron run on the user's machine and connect to the API
+# over WSS; this compose file provides only the cloud control plane.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: autocompute
+      POSTGRES_PASSWORD: autocompute
+      POSTGRES_DB: autocompute
+    ports:
+      - "5432:5432"
+    volumes:
+      - autocompute_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U autocompute"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - autocompute_redis:/data
+
+  api:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.api
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://openrouter.ai/api/v1}
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-min-32-chars}
+      DATABASE_URL: postgresql+asyncpg://autocompute:autocompute@postgres:5432/autocompute
+      REDIS_URL: redis://redis:6379/0
+      USE_IN_MEMORY_STORES: "false"
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,app://autocompute}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  worker:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.api
+    command: ["arq", "app.workers.WorkerSettings"]
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      DATABASE_URL: postgresql+asyncpg://autocompute:autocompute@postgres:5432/autocompute
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      - redis
+      - postgres
+
+volumes:
+  autocompute_pg:
+  autocompute_redis:
