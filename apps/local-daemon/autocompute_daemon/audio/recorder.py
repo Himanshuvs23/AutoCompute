@@ -38,7 +38,7 @@ class AudioRecorder:
 
             self._stream = sd.InputStream(
                 samplerate=16_000, channels=1, dtype="float32",
-                callback=lambda indata, frames, time_info, status:
+                callback=lambda indata, _frames, _time_info, _status:
                 self.push_chunk(indata[:, 0].copy()),
             )
             self._stream.start()

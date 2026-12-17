@@ -15,7 +15,7 @@ from app.config import get_settings
 _ph = PasswordHasher()
 
 # Demo/dev user store only when no DB is configured. Production: replace with
-# the Postgres-backed user repository (see docs/architecture.md) — the token
+# the Postgres-backed user repository (see docs/hybrid-architecture.md) — the token
 # contract (user_id claim + device binding) stays identical.
 _DEMO_USERS: dict[str, dict] = {}
 

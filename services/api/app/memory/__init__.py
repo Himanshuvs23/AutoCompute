@@ -3,7 +3,7 @@
 Fixes the legacy prototype's global `DEFAULT_SCOPE = "default-user"` leak:
 every profile/session is keyed by an explicit `user_id`. The in-memory
 implementation is the dev default; the Postgres + pgvector implementation
-shares this same interface (see docs/architecture.md) so tests and the
+shares this same interface (see docs/hybrid-architecture.md) so tests and the
 LangGraph engine never depend on a concrete backend.
 """
 

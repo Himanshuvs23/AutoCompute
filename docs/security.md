@@ -52,16 +52,17 @@ PII redaction) must pass 100% in CI on every PR. `evals/tasks/` benchmarks
 golden workflows (career pages → Excel, takeover resume) for completion,
 step count and zero policy violations.
 
-## Known production hardening TODOs
+## Current state (supersedes earlier TODOs)
 
-- Postgres-backed user/task/memory repositories (interfaces already match;
-  dev uses in-memory stores). **Done:** checkpointer factory
-  (`app/agent/checkpointer.py` — MemorySaver in dev, PostgresSaver in prod
-  with loud fallback), Redis-backed rate limiter seam
-  (`app/security/ratelimit.py`), and the redacting audit log
-  (`app/audit`) wired into auth/task/takeover/voice events.
-- DNS-pinning egress proxy for `accessAPI`/search fetches.
-- Signed macOS builds: Apple Developer ID + notarization (see
-  `.github/workflows/release.yml`, activates when Apple secrets are set)
-  + auto-update; Windows adapter beyond the current seam
-  (`os_adapter/windows.py`: SendInput tag, UI Automation, DXGI).
+- Postgres-backed user/task/memory/audit/settings/key stores + LangGraph
+  **AsyncPostgresSaver** checkpoints (dev falls back to in-memory).
+- Redis cache + layered rate limits with fail-open fallbacks
+  (`docs/performance.md`).
+- **Constitutional limits** (`docs/constitution.md`) and the independent
+  **AI Agent Control Plane** (`docs/security-architecture.md`):
+  capability tokens, bound approvals, hash-chained audit, kill switch.
+- Windows 11 helper is a full project (`apps/local-controller/windows/`),
+  built by CI on Windows runners.
+- Remaining: Postgres persistence for capability/approval/audit state,
+  MCP execution adapters, DNS-pinning egress proxy, signed releases
+  (see `.github/workflows/release.yml`).

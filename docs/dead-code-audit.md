@@ -25,3 +25,18 @@ Tooling: `ruff check` (clean) + `vulture --min-confidence 80` over
 .venv/bin/ruff check services/api apps/local-daemon evals packages/protocol/python
 .venv/bin/vulture services/api/app apps/local-daemon/autocompute_daemon --min-confidence 80
 ```
+
+## Cleanup pass (2026-12-18)
+- Deleted superseded `docs/architecture.md` (v1 cloud-daemon design);
+  references point to `docs/hybrid-architecture.md`.
+- Fixed vulture-flagged unused lambda parameters in the daemon recorder
+  (`frames`/`time_info`/`status` → `_frames`/`_time_info`/`_status`).
+- Physically removed local junk (`.DS_Store` files, `__pycache__/`,
+  `.pytest_cache/`, `.ruff_cache/`) — all gitignored, zero tracked files.
+- Updated stale TODOs in `docs/security.md` (Postgres stores, async
+  checkpointer, Windows helper are done).
+- Remaining vulture hits are documented false positives: OSAdapter
+  `double` params (interface), `keysym` (public keyword API), ARQ `ctx`.
+- Intentionally kept: legacy `apps/local-daemon` (Electron still spawns
+  it for voice/cursor today; removal tracked for Phase 6), sync graph
+  builder (dev/test helper), cloud↔local redactor/Excel mirrors.
