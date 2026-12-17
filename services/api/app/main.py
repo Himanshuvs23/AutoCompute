@@ -27,12 +27,15 @@ import httpx
 from autocompute_protocol.messages import ControlState, StreamEvent, TakeoverReason
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.agent import llm as llm_mod
 from app.agent.checkpointer import build_graph_async
 from app.agent.graph import Command, pending_interrupt, thread_config
 from app.audit import get_audit_log
+from app.cache import cache_delete, cache_get, cache_set
 from app.config import Settings, get_settings
 from app.db import get_task_store, get_user_store
 from app.db.key_store import PROVIDER_BASE_URLS, get_key_store
@@ -41,7 +44,7 @@ from app.memory import get_memory_store
 from app.security import auth as auth_mod
 from app.security.policy import detect_injection, is_safe_url
 from app.security.providers import list_providers
-from app.security.ratelimit import get_rate_limiter
+from app.security.ratelimit import classify_rate_limit, make_category_limiters
 from app.tasks import TaskRecord, TaskStatus
 from app.ws.dispatcher import make_dispatcher, make_observe_fn
 from app.ws.manager import TaskSession, manager
@@ -60,8 +63,6 @@ def is_voice_stop(transcript: str) -> bool:
     return text in VOICE_STOP_WORDS or any(text.startswith(w + " ") or text == w for w in VOICE_STOP_WORDS)
 
 
-# Auth rate limiter: in-memory in dev, Redis-backed in production.
-_auth_limiter = get_rate_limiter()
 
 
 # --- request/response schemas ----------------------------------------------
@@ -112,6 +113,7 @@ class VoiceRequest(BaseModel):
 
 async def _broadcast(session: TaskSession, record: TaskRecord, event: dict) -> None:
     await task_store.append_event(record.task_id, event)
+    await cache_delete(f"tasks:list:{record.user_id}")
     await manager.send_to_device(user_id=record.user_id, device_id=session.device_id,
                                  message=event)
 
@@ -191,6 +193,7 @@ async def run_task_graph(*, task_id: str, user_id: str, goal: str,
     record.status = (TaskStatus.ABORTED if record.control_state == ControlState.ABORTED.value
                      else TaskStatus.COMPLETED)
     await task_store.save(record)
+    await cache_delete(f"tasks:list:{user_id}")
     await _broadcast(session, record, _stream_event(
         record, "completed", record.control_state, record.final_summary or "done"))
     return {"task_id": task_id, "status": record.status.value, "summary": record.final_summary}
@@ -216,6 +219,8 @@ async def lifespan(_app: FastAPI):
 def create_app(settings: Settings | None = None) -> FastAPI:
     s = settings or get_settings()
     app = FastAPI(title="AutoCompute API", version="0.1.0", lifespan=lifespan)
+    rate_limiters = make_category_limiters(s)
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=s.cors_origin_list,
@@ -224,8 +229,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_headers=["Authorization", "Content-Type"],
     )
 
+    def _rate_identity(req: Request) -> str:
+        header = req.headers.get("authorization", "")
+        if header.lower().startswith("bearer "):
+            try:
+                return f"user:{auth_mod.decode_token(header[7:])['sub']}"
+            except Exception as exc:  # noqa: BLE001
+                log.debug("rate-limit identity decode failed: %s", exc)
+        return f"ip:{req.client.host if req.client else 'unknown'}"
+
     @app.middleware("http")
     async def security_headers(request, call_next):
+        category = classify_rate_limit(request.method, request.url.path)
+        if category is not None:
+            limiter = rate_limiters[category]
+            key = f"{category}:{_rate_identity(request)}"
+            allowed = (await limiter.allow_async(key)) if hasattr(limiter, "allow_async") else limiter.allow(key)
+            if not allowed:
+                return JSONResponse(status_code=429,
+                                    content={"detail": "rate_limited", "category": category})
         resp = await call_next(request)
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("X-Frame-Options", "DENY")
@@ -248,12 +270,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/auth/login")
     async def login(body: LoginRequest, request: Request) -> dict:
         client_ip = request.client.host if request.client else "unknown"
-        if hasattr(_auth_limiter, "allow_async"):
-            allowed = await _auth_limiter.allow_async(client_ip)
-        else:
-            allowed = _auth_limiter.allow(client_ip)
-        if not allowed:
-            raise HTTPException(status_code=429, detail="too_many_attempts")
         user = (_user_store.authenticate(body.email, body.password) if _user_store is not None
                 else auth_mod.authenticate(body.email, body.password))
         if user is None:
@@ -321,6 +337,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             user["user_id"], provider=body.provider, api_key=body.api_key.strip(),
             planner_model=body.planner_model, vision_model=body.vision_model,
             verifier_model=body.verifier_model, base_url=body.base_url)
+        llm_mod.invalidate_user_key_cache(user["user_id"])
         get_audit_log().record(user_id=user["user_id"], event="byok.key_saved",
                                detail=f"provider={body.provider} last4={cfg.key_last4}")
         return cfg.masked()
@@ -329,6 +346,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def delete_api_key(request: Request) -> dict:
         user = require_user(request)
         deleted = get_key_store().delete(user["user_id"])
+        llm_mod.invalidate_user_key_cache(user["user_id"])
         get_audit_log().record(user_id=user["user_id"], event="byok.key_deleted")
         return {"deleted": deleted}
 
@@ -358,19 +376,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/providers")
     async def providers(request: Request) -> dict:
         require_user(request)
-        return {"providers": list_providers()}
+        cached = await cache_get("providers:catalog")
+        if cached is not None:
+            return cached
+        payload = {"providers": list_providers()}
+        await cache_set("providers:catalog", payload, ttl_seconds=3600)
+        return payload
 
     @app.get("/api/settings")
     async def get_settings_ep(request: Request) -> dict:
         user = require_user(request)
+        cache_key = f"settings:{user['user_id']}"
+        cached = await cache_get(cache_key)
+        if cached is not None:
+            return cached
         payload = default_settings()
         payload["settings"] = get_user_settings_store().get_for_user(user["user_id"])
+        await cache_set(cache_key, payload, ttl_seconds=60)
         return payload
 
     @app.put("/api/settings")
     async def update_settings_ep(body: SettingsUpdate, request: Request) -> dict:
         user = require_user(request)
         updated = get_user_settings_store().update_for_user(user["user_id"], body.settings)
+        await cache_delete(f"settings:{user['user_id']}")
         get_audit_log().record(user_id=user["user_id"], event="settings.updated",
                                detail=",".join(sorted((body.settings or {}).keys())))
         payload = default_settings()
@@ -405,6 +434,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def create_task(body: TaskCreate, request: Request) -> dict:
         user = require_user(request)
         record = await task_store.create(user_id=user["user_id"], goal=body.goal)
+        await cache_delete(f"tasks:list:{user['user_id']}")
         get_audit_log().record(user_id=user["user_id"], event="task.created",
                          task_id=record.task_id, detail=body.goal)
         manager.session(record.task_id, user["user_id"], body.device_id or user.get("device_id"))
@@ -415,7 +445,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/tasks")
     async def list_tasks(request: Request) -> list[dict]:
         user = require_user(request)
-        return [t.to_dict() for t in await task_store.list_for_user(user["user_id"])]
+        cache_key = f"tasks:list:{user['user_id']}"
+        cached = await cache_get(cache_key)
+        if cached is not None:
+            return cached
+        rows = [t.to_dict() for t in await task_store.list_for_user(user["user_id"])]
+        await cache_set(cache_key, rows, ttl_seconds=2)
+        return rows
 
     @app.get("/api/tasks/{task_id}")
     async def get_task(task_id: str, request: Request) -> dict:

@@ -13,12 +13,31 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
 
 from app.config import get_settings
 
 log = logging.getLogger("autocompute.llm")
 
 _client_cache: dict[str, object] = {}
+_config_cache: dict[str, tuple[float, object]] = {}
+CONFIG_TTL_SECONDS = 60.0
+
+
+def _get_user_key_config(user_id: str):
+    """Decrypted BYOK config, cached 60s per user (invalidated on save/delete)."""
+    cached = _config_cache.get(user_id)
+    if cached is not None and cached[0] > time.monotonic():
+        return cached[1]
+    from app.db.key_store import get_key_store
+
+    cfg = get_key_store().get_for_user(user_id)
+    _config_cache[user_id] = (time.monotonic() + CONFIG_TTL_SECONDS, cfg)
+    return cfg
+
+
+def invalidate_user_key_cache(user_id: str) -> None:
+    _config_cache.pop(user_id, None)
 
 
 def _fingerprint(api_key: str) -> str:
@@ -31,9 +50,7 @@ def resolve_for_user(user_id: str | None = None, *, vision: bool = False,
     s = get_settings()
     if user_id:
         try:
-            from app.db.key_store import get_key_store
-
-            cfg = get_key_store().get_for_user(user_id)
+            cfg = _get_user_key_config(user_id)
         except Exception as exc:  # noqa: BLE001 - vault must never crash routing
             log.warning("BYOK lookup failed for user: %s", exc)
             cfg = None

@@ -68,6 +68,12 @@ class DirectModelDecider:
     def __init__(self, config: ProviderConfig, *, timeout: float = 60.0) -> None:
         self.config = config
         self.timeout = timeout
+        # One client for the whole run: connection reuse to the provider
+        # (no TCP/TLS handshake per step).
+        self._client = httpx.Client(timeout=timeout)
+
+    def close(self) -> None:
+        self._client.close()
 
     def decide(self, observation: dict, goal: str, history: list[dict]) -> GuiAction:
         ax_nodes = (observation.get("ax") or {}).get("nodes") or []
@@ -96,15 +102,14 @@ class DirectModelDecider:
                 {"role": "user", "content": content},
             ],
         }
-        with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(
-                f"{self.config.base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {self.config.api_key}",
-                         "Content-Type": "application/json"},
-                json=payload,
-            )
-            resp.raise_for_status()
-            text = resp.json()["choices"][0]["message"]["content"]
+        resp = self._client.post(
+            f"{self.config.base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {self.config.api_key}",
+                     "Content-Type": "application/json"},
+            json=payload,
+        )
+        resp.raise_for_status()
+        text = resp.json()["choices"][0]["message"]["content"]
         return GuiAction.model_validate(_extract_json(text))
 
 

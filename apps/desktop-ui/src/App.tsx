@@ -55,6 +55,7 @@ export default function App() {
   const [cursorLabel, setCursorLabel] = useState<string | null>(null);
   const [voiceLive, setVoiceLive] = useState<string | null>(null);
   const pollRef = useRef<number | null>(null);
+  const tasksRef = useRef<TaskRecord[]>([]);
   const settingsRef = useRef(userSettings);
   const activeIdRef = useRef<string | null>(null);
   const lastAutoStartRef = useRef<{ text: string; at: number }>({ text: "", at: 0 });
@@ -62,6 +63,9 @@ export default function App() {
   useEffect(() => {
     settingsRef.current = userSettings;
   }, [userSettings]);
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
   useEffect(() => {
     activeIdRef.current = activeId;
   }, [activeId]);
@@ -92,9 +96,22 @@ export default function App() {
       .getSettings()
       .then((payload) => setUserSettings(payload.settings))
       .catch(() => undefined);
-    pollRef.current = window.setInterval(() => void refresh(), 1500);
+    // Adaptive polling: fast only while a task is actually running,
+    // slow when idle, paused while the window is hidden/minimized.
+    let stopped = false;
+    const tick = async () => {
+      await refresh();
+      if (stopped) return;
+      const running = tasksRef.current.some(
+        (task) => task.status === "running" || task.status === "queued",
+      );
+      const delay = document.hidden ? 6000 : running ? 1500 : 5000;
+      pollRef.current = window.setTimeout(() => void tick(), delay);
+    };
+    void tick();
     return () => {
-      if (pollRef.current) window.clearInterval(pollRef.current);
+      stopped = true;
+      if (pollRef.current) window.clearTimeout(pollRef.current);
     };
   }, [authed, deviceId, refresh, client]);
 

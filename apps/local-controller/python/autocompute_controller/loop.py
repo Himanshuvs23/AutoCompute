@@ -33,7 +33,7 @@ class GuiLoop:
 
     # -- observation ---------------------------------------------------------
     def observe(self) -> dict:
-        capture = self.client.request("capture", {"max_width": 1600}, timeout=30)
+        capture = self.client.request("capture", {"max_width": 1280}, timeout=30)
         try:
             ax = self.client.request("ax_tree", {"max_nodes": 150, "max_depth": 5}, timeout=20)
         except Exception:  # noqa: BLE001 - AX is best-effort enrichment
