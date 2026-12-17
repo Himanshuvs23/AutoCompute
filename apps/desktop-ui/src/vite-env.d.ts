@@ -8,7 +8,7 @@ interface CursorEventLike {
 }
 
 interface VoiceEventLike {
-  type: "voice_state" | "voice_final";
+  type: "voice_state" | "voice_partial" | "voice_final";
   recording?: boolean;
   transcript?: string;
 }

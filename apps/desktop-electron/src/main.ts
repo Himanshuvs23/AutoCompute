@@ -30,6 +30,8 @@ import {
 let mainWindow: BrowserWindow | null = null;
 let planeWindow: BrowserWindow | null = null;
 let cursorWindow: BrowserWindow | null = null;
+let voicePillWindow: BrowserWindow | null = null;
+let voicePillHideTimer: ReturnType<typeof setTimeout> | null = null;
 let quitting = false;
 let sidecarRestarts = 0;
 let sidecarRespawnTimer: ReturnType<typeof setTimeout> | null = null;
@@ -84,8 +86,20 @@ function spawnSidecar(): void {
           mainWindow?.webContents.send("autocompute:cursor", payload);
           cursorWindow?.webContents.send("autocompute:cursor", payload);
           planeWindow?.webContents.send("autocompute:cursor", payload);
-        } else if (event.type === "voice_state" || event.type === "voice_final") {
+        } else if (event.type === "voice_state" || event.type === "voice_partial" || event.type === "voice_final") {
           mainWindow?.webContents.send("autocompute:voice", event);
+          voicePillWindow?.webContents.send("autocompute:voice", event);
+          planeWindow?.webContents.send("autocompute:voice", event);
+          if (event.type === "voice_state") {
+            const state = event as { recording?: boolean; pending?: boolean };
+            if (state.recording || state.pending) {
+              if (voicePillHideTimer) clearTimeout(voicePillHideTimer);
+              voicePillWindow?.showInactive();
+            }
+          } else if (event.type === "voice_final") {
+            if (voicePillHideTimer) clearTimeout(voicePillHideTimer);
+            voicePillHideTimer = setTimeout(() => voicePillWindow?.hide(), 1800);
+          }
         }
       } catch {
         process.stderr.write(`[autocompute-daemon] ${trimmed}\n`);
@@ -179,6 +193,43 @@ function createTakeoverPlane(): BrowserWindow {
   return win;
 }
 
+function createVoicePillWindow(): BrowserWindow {
+  const { width, height } = screen.getPrimaryDisplay().workAreaSize;
+  const pillWidth = 380;
+  const win = new BrowserWindow({
+    width: pillWidth,
+    height: 64,
+    x: Math.round((width - pillWidth) / 2),
+    y: Math.max(0, height - 96),
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    focusable: false,
+    skipTaskbar: true,
+    fullscreenable: false,
+    resizable: false,
+    movable: false,
+    alwaysOnTop: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  win.setAlwaysOnTop(true, "screen-saver");
+  // Visible in every Space and over other apps — dictation works while the
+  // main window is minimized or buried.
+  win.setVisibleOnAllWorkspaces(true);
+  win.setIgnoreMouseEvents(true, { forward: true });
+  void win.loadFile(path.join(__dirname, "../src/voice-pill.html"));
+  win.on("closed", () => {
+    voicePillWindow = null;
+  });
+  return win;
+}
+
 function createCursorWindow(): BrowserWindow {
   const { width, height } = screen.getPrimaryDisplay().workAreaSize;
   const win = new BrowserWindow({
@@ -253,6 +304,7 @@ app.whenReady().then(() => {
   mainWindow = createMainWindow();
   planeWindow = createTakeoverPlane();
   cursorWindow = createCursorWindow();
+  voicePillWindow = createVoicePillWindow();
 
   // BYOK device cache: encrypt with safeStorage (Keychain-backed on macOS)
   // and persist only ciphertext in userData.
@@ -288,6 +340,7 @@ app.whenReady().then(() => {
       mainWindow = createMainWindow();
       planeWindow = createTakeoverPlane();
       cursorWindow = createCursorWindow();
+      voicePillWindow = createVoicePillWindow();
     }
   });
 });

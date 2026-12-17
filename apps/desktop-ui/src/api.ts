@@ -139,6 +139,39 @@ export class ApiClient {
     const data = (await res.json()) as { devices: DeviceInfo[] };
     return data.devices ?? [];
   }
+
+  async listProviders(): Promise<ProviderPreset[]> {
+    const res = await fetch(`${API_BASE}/api/providers`, { headers: this.headers() });
+    if (!res.ok) throw new Error(`List providers failed (${res.status})`);
+    const data = (await res.json()) as { providers: ProviderPreset[] };
+    return data.providers ?? [];
+  }
+
+  async getSettings(): Promise<SettingsPayload> {
+    const res = await fetch(`${API_BASE}/api/settings`, { headers: this.headers() });
+    if (!res.ok) throw new Error(`Get settings failed (${res.status})`);
+    return (await res.json()) as SettingsPayload;
+  }
+
+  async updateSettings(patch: Partial<UserSettings>): Promise<SettingsPayload> {
+    const res = await fetch(`${API_BASE}/api/settings`, {
+      method: "PUT",
+      headers: this.headers(),
+      body: JSON.stringify({ settings: patch }),
+    });
+    if (!res.ok) throw new Error(`Update settings failed (${res.status})`);
+    return (await res.json()) as SettingsPayload;
+  }
+
+  async testMcp(server: McpServerDraft): Promise<{ ok: boolean; status?: number; error?: string }> {
+    const res = await fetch(`${API_BASE}/api/settings/mcp/test`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify(server),
+    });
+    if (!res.ok) throw new Error(`MCP test failed (${res.status})`);
+    return (await res.json()) as { ok: boolean; status?: number; error?: string };
+  }
 }
 
 export { API_BASE };
@@ -165,4 +198,46 @@ export interface ApiKeyInput {
   planner_model?: string | null;
   vision_model?: string | null;
   verifier_model?: string | null;
+  base_url?: string | null;
+}
+
+
+export interface ProviderPreset {
+  id: string;
+  label: string;
+  base_url: string;
+  default_planner: string;
+  default_vision: string;
+  key_hint: string;
+  docs_url: string;
+  local: boolean;
+  requires_custom_base_url: boolean;
+}
+
+export interface McpServerDraft {
+  name: string;
+  transport: string;
+  command?: string | null;
+  url?: string | null;
+  enabled: boolean;
+}
+
+export interface UserSettings {
+  skills: Record<string, boolean>;
+  plugins: Record<string, boolean>;
+  voice: {
+    min_hold_ms: number;
+    auto_start_task: boolean;
+    tts_enabled: boolean;
+    stt_backend: string;
+    dictation_paste: boolean;
+  };
+  mcp_servers: McpServerDraft[];
+  advanced: { agent_max_steps: number; workspace_root: string };
+}
+
+export interface SettingsPayload {
+  settings: UserSettings;
+  skill_catalog: Array<{ id: string; label: string; description: string }>;
+  plugin_catalog: Array<{ id: string; label: string; version: string; permissions: string[] }>;
 }

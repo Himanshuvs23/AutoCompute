@@ -8,7 +8,7 @@ export interface CursorEvent {
 }
 
 export interface VoiceEvent {
-  type: "voice_state" | "voice_final";
+  type: "voice_state" | "voice_partial" | "voice_final";
   recording?: boolean;
   transcript?: string;
 }

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'" />
+    <title>AutoCompute Voice</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+      #pill {
+        display: flex; align-items: center; gap: 10px;
+        background: rgba(15, 23, 42, 0.94); color: #e6edf7;
+        border: 1px solid rgba(220, 38, 38, 0.7); border-radius: 999px;
+        padding: 10px 18px; margin: 8px;
+        box-shadow: 0 8px 30px rgba(0,0,0,0.45);
+      }
+      #dot { width: 10px; height: 10px; border-radius: 50%; background: #ef4444; flex: none; animation: pulse 1s ease-in-out infinite; }
+      @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
+      #text { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #text.pending { color: #94a3b8; }
+    </style>
+  </head>
+  <body>
+    <div id="pill" role="status" aria-live="polite">
+      <div id="dot"></div>
+      <div id="text">Listening…</div>
+    </div>
+    <script>
+      const text = document.getElementById("text");
+      window.autocompute?.onVoice((event) => {
+        if (event.type === "voice_state") {
+          text.textContent = event.recording ? "Listening… release Ctrl+Space to send" : "Hold Ctrl+Space…";
+          text.classList.toggle("pending", !event.recording);
+        } else if (event.type === "voice_partial" && event.transcript) {
+          text.textContent = event.transcript;
+          text.classList.remove("pending");
+        } else if (event.type === "voice_final") {
+          text.textContent = event.transcript ? `Task: ${event.transcript}` : "…";
+          text.classList.remove("pending");
+        }
+      });
+    </script>
+  </body>
+</html>
