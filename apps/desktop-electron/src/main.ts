@@ -11,7 +11,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -22,11 +22,17 @@ import {
   globalShortcut,
   ipcMain,
   nativeImage,
+  safeStorage,
   screen,
+  shell,
 } from "electron";
 
 let mainWindow: BrowserWindow | null = null;
 let planeWindow: BrowserWindow | null = null;
+let cursorWindow: BrowserWindow | null = null;
+let quitting = false;
+let sidecarRestarts = 0;
+let sidecarRespawnTimer: ReturnType<typeof setTimeout> | null = null;
 let tray: Tray | null = null;
 let sidecar: ChildProcess | null = null;
 let lastEscapeAt = 0;
@@ -56,11 +62,44 @@ function spawnSidecar(): void {
   sidecar = spawn(python, ["-m", "autocompute_daemon.main"], {
     cwd: repoRoot(),
     env,
-    stdio: ["pipe", "inherit", "inherit"],
+    stdio: ["pipe", "pipe", "inherit"],
   });
+
+  // Daemon stdout is a JSON-lines channel (cursor/voice events for the
+  // visible agent cursor + dictation UI). Logs go to stderr (inherited).
+  let buffer = "";
+  sidecar.stdout?.on("data", (chunk: Buffer) => {
+    buffer += chunk.toString();
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const event = JSON.parse(trimmed) as Record<string, unknown>;
+        sidecarRestarts = 0; // healthy sign of life
+        if (event.type === "cursor_event") {
+          const payload = { x: Number(event.x ?? 0), y: Number(event.y ?? 0),
+                            label: String(event.label ?? "AI"), state: String(event.state ?? "acting") };
+          mainWindow?.webContents.send("autocompute:cursor", payload);
+          cursorWindow?.webContents.send("autocompute:cursor", payload);
+          planeWindow?.webContents.send("autocompute:cursor", payload);
+        } else if (event.type === "voice_state" || event.type === "voice_final") {
+          mainWindow?.webContents.send("autocompute:voice", event);
+        }
+      } catch {
+        process.stderr.write(`[autocompute-daemon] ${trimmed}\n`);
+      }
+    }
+  });
+
   sidecar.on("exit", (code) => {
     process.stderr.write(`[autocompute] python sidecar exited (${code})\n`);
     sidecar = null;
+    if (!quitting && sidecarRestarts < 10) {
+      sidecarRestarts += 1;
+      sidecarRespawnTimer = setTimeout(() => spawnSidecar(), 2000);
+    }
   });
 }
 
@@ -140,6 +179,39 @@ function createTakeoverPlane(): BrowserWindow {
   return win;
 }
 
+function createCursorWindow(): BrowserWindow {
+  const { width, height } = screen.getPrimaryDisplay().workAreaSize;
+  const win = new BrowserWindow({
+    width,
+    height,
+    x: 0,
+    y: 0,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    focusable: false,
+    skipTaskbar: true,
+    fullscreenable: false,
+    resizable: false,
+    movable: false,
+    alwaysOnTop: true,
+    show: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  win.setAlwaysOnTop(true, "screen-saver");
+  win.setIgnoreMouseEvents(true, { forward: true });
+  void win.loadFile(path.join(__dirname, "../src/cursor.html"));
+  win.on("closed", () => {
+    cursorWindow = null;
+  });
+  return win;
+}
+
 function createTray(): void {
   tray = new Tray(nativeImage.createEmpty());
   tray.setToolTip("AutoCompute");
@@ -180,6 +252,29 @@ app.whenReady().then(() => {
 
   mainWindow = createMainWindow();
   planeWindow = createTakeoverPlane();
+  cursorWindow = createCursorWindow();
+
+  // BYOK device cache: encrypt with safeStorage (Keychain-backed on macOS)
+  // and persist only ciphertext in userData.
+  ipcMain.handle("byok:store-local", (_event, apiKey: string) => {
+    try {
+      if (!safeStorage.isEncryptionAvailable()) return false;
+      const encrypted = safeStorage.encryptString(String(apiKey ?? ""));
+      writeFileSync(path.join(app.getPath("userData"), "byok.local.enc"), encrypted);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  ipcMain.on("permissions:open", (_event, kind: string) => {
+    const panes: Record<string, string> = {
+      screen: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+      accessibility: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+      microphone: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+      speech: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition",
+    };
+    void shell.openExternal(panes[kind] ?? panes.screen);
+  });
   createTray();
   registerShortcuts();
 
@@ -192,11 +287,14 @@ app.whenReady().then(() => {
     if (BrowserWindow.getAllWindows().length === 0) {
       mainWindow = createMainWindow();
       planeWindow = createTakeoverPlane();
+      cursorWindow = createCursorWindow();
     }
   });
 });
 
 app.on("before-quit", () => {
+  quitting = true;
+  if (sidecarRespawnTimer) clearTimeout(sidecarRespawnTimer);
   globalShortcut.unregisterAll();
   try {
     sidecar?.stdin?.end();

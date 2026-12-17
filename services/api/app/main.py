@@ -25,7 +25,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 from autocompute_protocol.messages import ControlState, StreamEvent, TakeoverReason
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -491,6 +491,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 # `Request` is referenced in route signatures; import here to keep the
 # module import order readable for linters.
-from fastapi import Request
 
 app = create_app()

@@ -25,6 +25,6 @@
       "target": ["dmg", "zip"],
       "hardenedRuntime": true
     },
-    "files": ["dist/**", "src/takeover-plane.html", "package.json"]
+    "files": ["dist/**", "src/takeover-plane.html", "src/cursor.html", "package.json"]
   }
 }

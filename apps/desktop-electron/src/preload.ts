@@ -1,5 +1,18 @@
 import { contextBridge, ipcRenderer } from "electron";
 
+export interface CursorEvent {
+  x: number;
+  y: number;
+  label: string;
+  state: string;
+}
+
+export interface VoiceEvent {
+  type: "voice_state" | "voice_final";
+  recording?: boolean;
+  transcript?: string;
+}
+
 contextBridge.exposeInMainWorld("autocompute", {
   platform: process.platform,
   /** Notify the main process that the cursor entered the Takeover Plane. */
@@ -12,4 +25,25 @@ contextBridge.exposeInMainWorld("autocompute", {
     ipcRenderer.on("autocompute:takeover", handler);
     return () => ipcRenderer.removeListener("autocompute:takeover", handler);
   },
+  /** Subscribe to visible agent-cursor events from the daemon stdout channel. */
+  onCursor: (callback: (event: CursorEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: CursorEvent) => callback(payload);
+    ipcRenderer.on("autocompute:cursor", handler);
+    return () => ipcRenderer.removeListener("autocompute:cursor", handler);
+  },
+  /** Subscribe to voice pipeline events (recording state / final transcript). */
+  onVoice: (callback: (event: VoiceEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: VoiceEvent) => callback(payload);
+    ipcRenderer.on("autocompute:voice", handler);
+    return () => ipcRenderer.removeListener("autocompute:voice", handler);
+  },
+  /**
+   * Cache the BYOK key locally, encrypted at rest via safeStorage
+   * (macOS Keychain-backed where available). The cloud vault remains the
+   * source of truth for server-side routing; this is the device cache.
+   */
+  storeLocalKey: (apiKey: string): Promise<boolean> =>
+    ipcRenderer.invoke("byok:store-local", apiKey),
+  /** Open the relevant macOS Privacy settings pane for onboarding. */
+  openPermissionSettings: (kind: string) => ipcRenderer.send("permissions:open", kind),
 });

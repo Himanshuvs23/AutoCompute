@@ -98,6 +98,71 @@ export class ApiClient {
     });
     if (!res.ok) throw new Error(`Voice failed (${res.status})`);
   }
+
+  async getApiKeyStatus(): Promise<ApiKeyStatus> {
+    const res = await fetch(`${API_BASE}/api/settings/api-key`, { headers: this.headers() });
+    if (!res.ok) throw new Error(`BYOK status failed (${res.status})`);
+    return (await res.json()) as ApiKeyStatus;
+  }
+
+  async saveApiKey(input: ApiKeyInput): Promise<ApiKeyStatus> {
+    const res = await fetch(`${API_BASE}/api/settings/api-key`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw new Error(`Save API key failed (${res.status})`);
+    return (await res.json()) as ApiKeyStatus;
+  }
+
+  async deleteApiKey(): Promise<void> {
+    const res = await fetch(`${API_BASE}/api/settings/api-key`, {
+      method: "DELETE",
+      headers: this.headers(),
+    });
+    if (!res.ok) throw new Error(`Delete API key failed (${res.status})`);
+  }
+
+  async testApiKey(): Promise<{ ok: boolean; status: number; models_sample?: string[] }> {
+    const res = await fetch(`${API_BASE}/api/settings/api-key/test`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({}),
+    });
+    if (!res.ok) throw new Error(`Test API key failed (${res.status})`);
+    return (await res.json()) as { ok: boolean; status: number; models_sample?: string[] };
+  }
+
+  async listDevices(): Promise<DeviceInfo[]> {
+    const res = await fetch(`${API_BASE}/api/devices`, { headers: this.headers() });
+    if (!res.ok) throw new Error(`List devices failed (${res.status})`);
+    const data = (await res.json()) as { devices: DeviceInfo[] };
+    return data.devices ?? [];
+  }
 }
 
 export { API_BASE };
+
+
+export interface ApiKeyStatus {
+  configured: boolean;
+  provider: string | null;
+  key_masked: string | null;
+  planner_model: string | null;
+  vision_model: string | null;
+  verifier_model: string | null;
+}
+
+export interface DeviceInfo {
+  device_id: string;
+  user_id: string;
+  connected_at: number | null;
+}
+
+export interface ApiKeyInput {
+  provider: string;
+  api_key: string;
+  planner_model?: string | null;
+  vision_model?: string | null;
+  verifier_model?: string | null;
+}

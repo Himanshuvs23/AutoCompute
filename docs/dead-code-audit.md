@@ -1,0 +1,27 @@
+# Dead-Code Audit
+
+Tooling: `ruff check` (clean) + `vulture --min-confidence 80` over
+`services/api/app`, `apps/local-daemon/autocompute_daemon`,
+`packages/protocol`. Verdicts:
+
+## Removed in this pass
+- `services/api/app/main.py`: bottom-of-file `Request` import + apologetic comment → moved into the top import block.
+- `apps/desktop-ui/src/App.tsx`: `void React;` JSX-runtime hack + unused default React import.
+- `apps/local-daemon/.../audio/recorder.py`: unused lambda parameter names (`frames`/`time_info` → `_frames`/`_time_info`).
+
+## Kept intentionally (false positives / documented seams)
+- `double` params on `click()` (OSAdapter contract; macOS/Windows impls) — interface completeness for future double-click support.
+- `keysym` param on `TakeoverMonitor.on_key_event` — public keyword API used by tests/callers.
+- `ctx` param on ARQ `run_agent_task` — required by the ARQ worker protocol.
+- Sync `build_graph_with_settings` path — dev/test graph wiring; production API uses `build_graph_async`.
+- Cloud↔daemon mirrored redactors and Excel builders — deliberate defense-in-depth / hybrid routing (see `docs/security.md`, `docs/architecture.md`); unification into the protocol package is a future refactor, not a deletion.
+- Legacy tool aliases (`sendEmail`→`sentEmail`) — planner compatibility shim.
+
+## Generated artifacts (gitignored, never committed)
+`dist/`, `*.tsbuildinfo`, `__pycache__/`, `.venv/`, local `.env`.
+
+## Re-run
+```bash
+.venv/bin/ruff check services/api apps/local-daemon evals packages/protocol/python
+.venv/bin/vulture services/api/app apps/local-daemon/autocompute_daemon --min-confidence 80
+```

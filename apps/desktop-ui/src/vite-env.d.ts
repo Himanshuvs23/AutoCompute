@@ -1,1 +1,29 @@
 /// <reference types="vite/client" />
+
+interface CursorEventLike {
+  x: number;
+  y: number;
+  label: string;
+  state: string;
+}
+
+interface VoiceEventLike {
+  type: "voice_state" | "voice_final";
+  recording?: boolean;
+  transcript?: string;
+}
+
+interface AutocomputeBridge {
+  platform: string;
+  hoverTakeoverPlane: () => void;
+  clickTakeoverPlane: () => void;
+  onTakeover: (callback: (reason: string) => void) => () => void;
+  onCursor: (callback: (event: CursorEventLike) => void) => () => void;
+  onVoice: (callback: (event: VoiceEventLike) => void) => () => void;
+  storeLocalKey: (apiKey: string) => Promise<boolean>;
+  openPermissionSettings: (kind: string) => void;
+}
+
+interface Window {
+  autocompute?: AutocomputeBridge;
+}
