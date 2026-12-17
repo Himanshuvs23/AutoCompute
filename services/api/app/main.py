@@ -39,8 +39,9 @@ from app.cache import cache_delete, cache_get, cache_set
 from app.config import Settings, get_settings
 from app.db import get_task_store, get_user_store
 from app.db.key_store import PROVIDER_BASE_URLS, get_key_store
+from app.db.memory_entries import NAMESPACES, get_memory_entries_store
 from app.db.settings_store import default_settings, get_user_settings_store
-from app.memory import get_memory_store
+from app.memory import build_planner_context
 from app.security import auth as auth_mod
 from app.security.policy import detect_injection, is_safe_url
 from app.security.providers import list_providers
@@ -104,6 +105,19 @@ class McpTestRequest(BaseModel):
     enabled: bool = True
 
 
+class MemoryEntryCreate(BaseModel):
+    namespace: str = "habit"
+    key: str = Field(min_length=1, max_length=128)
+    value: str = Field(min_length=1, max_length=1000)
+    confidence: float = 1.0
+
+
+class MemoryEntryUpdate(BaseModel):
+    value: str | None = None
+    confidence: float | None = None
+    confirmed: bool | None = None
+
+
 class VoiceRequest(BaseModel):
     transcript: str = Field(min_length=1, max_length=2000)
     cursor_x: int | None = None
@@ -149,7 +163,7 @@ async def run_task_graph(*, task_id: str, user_id: str, goal: str,
         "user_id": user_id,
         "task_id": task_id,
         "goal": goal,
-        "memory_context": get_memory_store().context_for(user_id, task_id),
+        "memory_context": build_planner_context(user_id, task_id),
         "max_steps": get_settings().agent_max_steps,
         "observations": [],
         "completed_actions": [],
@@ -197,6 +211,13 @@ async def run_task_graph(*, task_id: str, user_id: str, goal: str,
     await _broadcast(session, record, _stream_event(
         record, "completed", record.control_state, record.final_summary or "done"))
     return {"task_id": task_id, "status": record.status.value, "summary": record.final_summary}
+
+
+def _record_takeover_memory(user_id: str, goal: str) -> None:
+    try:
+        get_memory_entries_store().record_takeover(user_id, goal)
+    except Exception as exc:  # noqa: BLE001 - learning must never block takeover handling
+        log.debug("takeover memory record failed: %s", exc)
 
 
 def _resolve_resume(session: TaskSession | None, payload: dict) -> bool:
@@ -429,6 +450,59 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return {"ok": bool(found), "error": None if found else "command_not_found_on_serverPATH_daemon_will_resolve_locally"}
         return {"ok": False, "error": "unsupported_transport"}
 
+
+    # -- memory & habits ---------------------------------------------------------
+    @app.get("/api/memory/entries")
+    async def list_memory_entries(request: Request, include_unconfirmed: bool = Query(True)) -> dict:
+        user = require_user(request)
+        entries = get_memory_entries_store().list_for_user(
+            user["user_id"], include_unconfirmed=include_unconfirmed)
+        return {"entries": [e.to_dict() for e in entries]}
+
+    @app.post("/api/memory/entries", status_code=201)
+    async def create_memory_entry(body: MemoryEntryCreate, request: Request) -> dict:
+        user = require_user(request)
+        if body.namespace not in NAMESPACES:
+            raise HTTPException(status_code=422, detail="unsupported_namespace")
+        entry = get_memory_entries_store().add(
+            user["user_id"], namespace=body.namespace, key=body.key, value=body.value,
+            confidence=body.confidence, source="user", confirmed=True)
+        get_audit_log().record(user_id=user["user_id"], event="memory.created",
+                               detail=f"{entry.namespace}:{entry.key}")
+        return entry.to_dict()
+
+    @app.patch("/api/memory/entries/{entry_id}")
+    async def update_memory_entry(entry_id: str, body: MemoryEntryUpdate, request: Request) -> dict:
+        user = require_user(request)
+        entry = get_memory_entries_store().update(
+            entry_id, user_id=user["user_id"], value=body.value,
+            confidence=body.confidence, confirmed=body.confirmed)
+        if entry is None:
+            raise HTTPException(status_code=404, detail="entry_not_found")
+        get_audit_log().record(user_id=user["user_id"], event="memory.updated",
+                               detail=entry.entry_id)
+        return entry.to_dict()
+
+    @app.post("/api/memory/entries/{entry_id}/confirm")
+    async def confirm_memory_entry(entry_id: str, request: Request) -> dict:
+        user = require_user(request)
+        entry = get_memory_entries_store().confirm(entry_id, user_id=user["user_id"])
+        if entry is None:
+            raise HTTPException(status_code=404, detail="entry_not_found")
+        get_audit_log().record(user_id=user["user_id"], event="memory.confirmed",
+                               detail=entry.entry_id)
+        return entry.to_dict()
+
+    @app.delete("/api/memory/entries/{entry_id}")
+    async def delete_memory_entry(entry_id: str, request: Request) -> dict:
+        user = require_user(request)
+        deleted = get_memory_entries_store().delete(entry_id, user_id=user["user_id"])
+        if not deleted:
+            raise HTTPException(status_code=404, detail="entry_not_found")
+        get_audit_log().record(user_id=user["user_id"], event="memory.deleted",
+                               detail=entry_id)
+        return {"deleted": True}
+
     # -- tasks ------------------------------------------------------------------
     @app.post("/api/tasks", status_code=201)
     async def create_task(body: TaskCreate, request: Request) -> dict:
@@ -487,6 +561,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session = manager.session(task_id, user["user_id"])
         session.arm_takeover()
         get_audit_log().record(user_id=user["user_id"], event="task.takeover", task_id=task_id)
+        _record_takeover_memory(user["user_id"], record.goal)
         record.status = TaskStatus.HUMAN_TAKEOVER
         record.control_state = ControlState.HUMAN_TAKEOVER.value
         await task_store.save(record)
@@ -501,6 +576,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="task_not_found")
         session = manager.session(task_id, user["user_id"])
         if is_voice_stop(body.transcript):
+            _record_takeover_memory(user["user_id"], record.goal)
             get_audit_log().record(user_id=user["user_id"], event="task.voice_stop",
                              task_id=task_id, detail=body.transcript)
             session.arm_takeover()
@@ -559,6 +635,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         record.status = TaskStatus.HUMAN_TAKEOVER
                         record.control_state = ControlState.HUMAN_TAKEOVER.value
                         await task_store.append_event(task_id_take, {"stage": "human_takeover", **msg})
+                        _record_takeover_memory(user_id, record.goal)
                 elif mtype == "approval_decision":
                     sess = manager.get_session(str(msg.get("task_id", "")))
                     _resolve_resume(sess, {

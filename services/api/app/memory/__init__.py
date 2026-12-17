@@ -9,9 +9,12 @@ LangGraph engine never depend on a concrete backend.
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from dataclasses import dataclass, field
+
+_log = logging.getLogger("autocompute.memory")
 
 
 @dataclass
@@ -100,3 +103,24 @@ def get_memory_store() -> InMemoryMemoryStore:
         init_db_sync(settings.database_url)
         _memory_store_cache = PostgresMemoryStore(settings.database_url)
     return _memory_store_cache
+
+
+def build_planner_context(user_id: str, task_id: str | None = None) -> str:
+    """Profile context + confirmed/high-confidence habit entries for planning."""
+    base = get_memory_store().context_for(user_id, task_id)
+    lines: list[str] = []
+    try:
+        from app.db.memory_entries import get_memory_entries_store
+
+        for entry in get_memory_entries_store().list_for_user(user_id):
+            if entry.confirmed or entry.confidence >= 0.7:
+                lines.append(f"- [{entry.namespace}] {entry.key}: {entry.value}")
+    except Exception as exc:  # noqa: BLE001 - memory must never block a run
+        _log.debug("habit context load failed: %s", exc)
+    parts = [base]
+    if lines:
+        parts.append(
+            "User habits & preferences (learned; reviewable in Settings \u2192 Memory):\n"
+            + "\n".join(lines[:20])
+        )
+    return "\n".join(p for p in parts if p)[:2400]

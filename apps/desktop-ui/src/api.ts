@@ -172,6 +172,49 @@ export class ApiClient {
     if (!res.ok) throw new Error(`MCP test failed (${res.status})`);
     return (await res.json()) as { ok: boolean; status?: number; error?: string };
   }
+
+  async listMemoryEntries(includeUnconfirmed = true): Promise<MemoryEntry[]> {
+    const res = await fetch(
+      `${API_BASE}/api/memory/entries?include_unconfirmed=${includeUnconfirmed}`,
+      { headers: this.headers() },
+    );
+    if (!res.ok) throw new Error(`List memory failed (${res.status})`);
+    const data = (await res.json()) as { entries: MemoryEntry[] };
+    return data.entries ?? [];
+  }
+
+  async createMemoryEntry(input: {
+    namespace: string;
+    key: string;
+    value: string;
+    confidence?: number;
+  }): Promise<MemoryEntry> {
+    const res = await fetch(`${API_BASE}/api/memory/entries`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) throw new Error(`Add memory failed (${res.status})`);
+    return (await res.json()) as MemoryEntry;
+  }
+
+  async confirmMemoryEntry(entryId: string): Promise<MemoryEntry> {
+    const res = await fetch(`${API_BASE}/api/memory/entries/${entryId}/confirm`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({}),
+    });
+    if (!res.ok) throw new Error(`Confirm memory failed (${res.status})`);
+    return (await res.json()) as MemoryEntry;
+  }
+
+  async deleteMemoryEntry(entryId: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/api/memory/entries/${entryId}`, {
+      method: "DELETE",
+      headers: this.headers(),
+    });
+    if (!res.ok) throw new Error(`Delete memory failed (${res.status})`);
+  }
 }
 
 export { API_BASE };
@@ -240,4 +283,18 @@ export interface SettingsPayload {
   settings: UserSettings;
   skill_catalog: Array<{ id: string; label: string; description: string }>;
   plugin_catalog: Array<{ id: string; label: string; version: string; permissions: string[] }>;
+}
+
+
+export interface MemoryEntry {
+  entry_id: string;
+  user_id: string;
+  namespace: string;
+  key: string;
+  value: string;
+  confidence: number;
+  source: string;
+  confirmed: boolean;
+  created_at: number;
+  updated_at: number;
 }

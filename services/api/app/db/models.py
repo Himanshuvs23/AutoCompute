@@ -86,6 +86,23 @@ class UserSettingsRow(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
 
+class MemoryEntryRow(Base):
+    """User-visible habit/fact/correction memory (Settings -> Memory)."""
+
+    __tablename__ = "memory_entries"
+
+    entry_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), index=True)
+    namespace: Mapped[str] = mapped_column(String(32), default="habit", index=True)
+    key: Mapped[str] = mapped_column(String(128))
+    value: Mapped[str] = mapped_column(Text)
+    confidence: Mapped[float] = mapped_column(default=0.7)
+    source: Mapped[str] = mapped_column(String(64), default="user")
+    confirmed: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
 class ApiKeyRow(Base):
     """BYOK vault row: the provider key is stored AES-GCM encrypted only."""
 

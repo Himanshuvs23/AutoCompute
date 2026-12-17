@@ -4,18 +4,20 @@ import {
   type ApiKeyStatus,
   type DeviceInfo,
   type McpServerDraft,
+  type MemoryEntry,
   type ProviderPreset,
   type SettingsPayload,
   type UserSettings,
 } from "../api";
 
-type SettingsTab = "models" | "mcp" | "skills" | "plugins" | "voice" | "daemon" | "advanced";
+type SettingsTab = "models" | "mcp" | "skills" | "plugins" | "memory" | "voice" | "daemon" | "advanced";
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "models", label: "Models & BYOK keys" },
   { id: "mcp", label: "MCP servers" },
   { id: "skills", label: "Skills" },
   { id: "plugins", label: "Plugins" },
+  { id: "memory", label: "Memory & habits" },
   { id: "voice", label: "Voice" },
   { id: "daemon", label: "Daemon & permissions" },
   { id: "advanced", label: "Advanced" },
@@ -437,6 +439,8 @@ export default function SettingsView({ client, devices, onSettingsChange, notify
         </div>
       )}
 
+      {tab === "memory" && <MemoryTab client={client} notify={notify} />}
+
       {tab === "voice" && (
         <div className="card" role="tabpanel" aria-label="Voice settings">
           <h3>Voice</h3>
@@ -584,5 +588,130 @@ function VoiceAdvancedForm({
       <button type="submit">Save advanced settings</button>
       <p className="muted small">Workspace changes apply to new daemon sessions. Terminal/file tools can never escape this root.</p>
     </form>
+  );
+}
+
+
+function MemoryTab({ client, notify }: { client: ApiClient; notify: (m: string) => void }) {
+  const [entries, setEntries] = useState<MemoryEntry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [namespace, setNamespace] = useState("habit");
+  const [key, setKey] = useState("");
+  const [value, setValue] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      setEntries(await client.listMemoryEntries(true));
+    } catch {
+      setEntries([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [client]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  return (
+    <div className="card" role="tabpanel" aria-label="Memory and habits">
+      <h3>Memory &amp; habits</h3>
+      <p className="muted small">
+        What the agent has learned about how you work — routines, preferences, and corrections
+        from takeovers. Confirmed entries always guide planning; candidates guide it only when
+        confidence is high. Delete anything at any time.
+      </p>
+      {loading ? <p role="status" className="muted">Loading memory…</p> : null}
+      {!loading && entries.length === 0 ? (
+        <p className="muted">No memories yet. Add one below, or say “remember …” as a task goal.</p>
+      ) : null}
+      <ul className="setting-list">
+        {entries.map((entry) => (
+          <li key={entry.entry_id} className="setting-row">
+            <span>
+              <strong>{entry.key}</strong>{" "}
+              <span className="muted small">
+                [{entry.namespace}] {entry.value} · {Math.round(entry.confidence * 100)}% · via {entry.source}
+              </span>
+            </span>
+            <span className={entry.confirmed ? "chip-confirmed" : "chip-candidate"}>
+              {entry.confirmed ? "Confirmed" : "Candidate"}
+            </span>
+            <span className="row-actions">
+              {!entry.confirmed ? (
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() =>
+                    void (async () => {
+                      await client.confirmMemoryEntry(entry.entry_id);
+                      notify(`Memory "${entry.key}" confirmed.`);
+                      await load();
+                    })()
+                  }
+                >
+                  Confirm
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="danger"
+                onClick={() =>
+                  void (async () => {
+                    await client.deleteMemoryEntry(entry.entry_id);
+                    notify(`Memory "${entry.key}" deleted.`);
+                    await load();
+                  })()
+                }
+              >
+                Delete
+              </button>
+            </span>
+          </li>
+        ))}
+      </ul>
+      <form
+        className="form-grid"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!key.trim() || !value.trim()) return;
+          void (async () => {
+            await client.createMemoryEntry({
+              namespace,
+              key: key.trim(),
+              value: value.trim(),
+            });
+            notify("Memory saved.");
+            setKey("");
+            setValue("");
+            await load();
+          })();
+        }}
+      >
+        <label>
+          Type
+          <select aria-label="Memory type" value={namespace} onChange={(e) => setNamespace(e.target.value)}>
+            <option value="habit">Habit / routine</option>
+            <option value="preference">Preference</option>
+            <option value="fact">Fact</option>
+            <option value="correction">Correction</option>
+          </select>
+        </label>
+        <label>
+          Key
+          <input aria-label="Memory key" value={key} onChange={(e) => setKey(e.target.value)} placeholder="open_first" />
+        </label>
+        <label>
+          Memory
+          <input
+            aria-label="Memory value"
+            value={value}
+            onChange={(e) => setValue(e.target.value)}
+            placeholder="open Excel first, then check mail"
+          />
+        </label>
+        <button type="submit" disabled={!key.trim() || !value.trim()}>Add memory</button>
+      </form>
+    </div>
   );
 }
