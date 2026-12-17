@@ -37,12 +37,22 @@ class ConnectionManager:
     def __init__(self) -> None:
         self._sockets: dict[tuple[str, str], WebSocket] = {}
         self._sessions: dict[str, TaskSession] = {}
+        self._registered_at: dict[tuple[str, str], float] = {}
 
     async def register(self, *, user_id: str, device_id: str, ws: WebSocket) -> None:
         self._sockets[(user_id, device_id)] = ws
+        self._registered_at[(user_id, device_id)] = time.time()
 
     async def unregister(self, *, user_id: str, device_id: str) -> None:
         self._sockets.pop((user_id, device_id), None)
+        self._registered_at.pop((user_id, device_id), None)
+
+    def list_devices_for_user(self, user_id: str) -> list[dict]:
+        return [
+            {"device_id": device_id, "user_id": uid, "connected_at": self._registered_at.get((uid, device_id))}
+            for (uid, device_id) in self._sockets
+            if uid == user_id
+        ]
 
     def session(self, task_id: str, user_id: str, device_id: str | None = None) -> TaskSession:
         sess = self._sessions.get(task_id)

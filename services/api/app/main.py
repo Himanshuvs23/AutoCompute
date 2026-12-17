@@ -23,6 +23,7 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 
+import httpx
 from autocompute_protocol.messages import ControlState, StreamEvent, TakeoverReason
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -34,6 +35,7 @@ from app.agent.graph import Command, pending_interrupt, thread_config
 from app.audit import get_audit_log
 from app.config import Settings, get_settings
 from app.db import get_task_store, get_user_store
+from app.db.key_store import PROVIDER_BASE_URLS, get_key_store
 from app.memory import get_memory_store
 from app.security import auth as auth_mod
 from app.security.policy import detect_injection
@@ -76,6 +78,14 @@ class ResumeRequest(BaseModel):
     approved: bool = True
     approval_token: str | None = None
     note: str | None = None
+
+
+class ApiKeyUpsert(BaseModel):
+    provider: str = "openrouter"
+    api_key: str = Field(min_length=8, max_length=512)
+    planner_model: str | None = None
+    vision_model: str | None = None
+    verifier_model: str | None = None
 
 
 class VoiceRequest(BaseModel):
@@ -264,6 +274,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/me")
     async def me(request: Request) -> dict:
         return require_user(request)
+
+    # -- devices (daemon pairing status) ---------------------------------------
+    @app.get("/api/devices")
+    async def list_devices(request: Request) -> dict:
+        user = require_user(request)
+        return {"devices": manager.list_devices_for_user(user["user_id"])}
+
+    # -- BYOK settings -----------------------------------------------------------
+    @app.get("/api/settings/api-key")
+    async def get_api_key(request: Request) -> dict:
+        user = require_user(request)
+        cfg = get_key_store().get_for_user(user["user_id"])
+        if cfg is None:
+            return {"configured": False, "provider": None, "key_masked": None,
+                    "planner_model": None, "vision_model": None, "verifier_model": None}
+        return cfg.masked()
+
+    @app.post("/api/settings/api-key", status_code=201)
+    async def set_api_key(body: ApiKeyUpsert, request: Request) -> dict:
+        user = require_user(request)
+        if body.provider not in PROVIDER_BASE_URLS:
+            raise HTTPException(status_code=422, detail="unsupported_provider")
+        cfg = get_key_store().upsert(
+            user["user_id"], provider=body.provider, api_key=body.api_key.strip(),
+            planner_model=body.planner_model, vision_model=body.vision_model,
+            verifier_model=body.verifier_model)
+        get_audit_log().record(user_id=user["user_id"], event="byok.key_saved",
+                               detail=f"provider={body.provider} last4={cfg.key_last4}")
+        return cfg.masked()
+
+    @app.delete("/api/settings/api-key")
+    async def delete_api_key(request: Request) -> dict:
+        user = require_user(request)
+        deleted = get_key_store().delete(user["user_id"])
+        get_audit_log().record(user_id=user["user_id"], event="byok.key_deleted")
+        return {"deleted": deleted}
+
+    @app.post("/api/settings/api-key/test")
+    async def test_api_key(request: Request) -> dict:
+        user = require_user(request)
+        cfg = get_key_store().get_for_user(user["user_id"])
+        if cfg is None:
+            raise HTTPException(status_code=404, detail="no_key_configured")
+        base = cfg.base_url.rstrip("/")
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.get(
+                    f"{base}/models",
+                    headers={"Authorization": f"Bearer {cfg.api_key}"})
+            if resp.status_code == 200:
+                try:
+                    ids = [m.get("id") for m in resp.json().get("data", [])[:10]]
+                except Exception:  # noqa: BLE001
+                    ids = []
+                return {"ok": True, "status": 200, "models_sample": ids}
+            return {"ok": False, "status": resp.status_code, "models_sample": []}
+        except Exception as exc:  # noqa: BLE001 - generic error, never the key
+            return {"ok": False, "status": 0, "error": type(exc).__name__, "models_sample": []}
 
     # -- tasks ------------------------------------------------------------------
     @app.post("/api/tasks", status_code=201)

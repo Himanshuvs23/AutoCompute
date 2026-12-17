@@ -222,7 +222,7 @@ async def planner_node(state: AgentState) -> dict[str, Any]:
     goal = state.get("goal", "")
     milestones = heuristic_milestones(goal)
     # LLM planner (production): ask for milestones, fall back silently.
-    if llm_mod.llm_available():
+    if llm_mod.llm_available(state.get("user_id")):
         try:
             from langchain_core.output_parsers import PydanticOutputParser
             from langchain_core.prompts import ChatPromptTemplate
@@ -239,7 +239,7 @@ async def planner_node(state: AgentState) -> dict[str, Any]:
                 )),
                 ("human", "{goal}"),
             ])
-            model = llm_mod.get_chat_model()
+            model = llm_mod.get_chat_model(user_id=state.get("user_id"))
             if model is not None:
                 chain = prompt | model | parser
                 out = await chain.ainvoke({
@@ -308,7 +308,7 @@ async def reasoner_node(state: AgentState, config: RunnableConfig = None) -> dic
         return {"error": "stuck_loop_detected", "task_done": True, "pending_action": None}
 
     nxt: dict[str, Any] | None = None
-    if llm_mod.llm_available():
+    if llm_mod.llm_available(state.get("user_id")):
         try:
             nxt = await _llm_next_action(state)
         except Exception as exc:  # noqa: BLE001
@@ -329,7 +329,7 @@ async def _llm_next_action(state: AgentState) -> dict[str, Any] | None:
         milestone_done: bool = False
         task_done: bool = False
 
-    model = llm_mod.get_chat_model(vision=False)
+    model = llm_mod.get_chat_model(vision=False, user_id=state.get("user_id"))
     if model is None:
         return None
     structured = model.with_structured_output(NextAction)

@@ -76,3 +76,18 @@ class AuditEntryRow(Base):
     task_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     detail: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+
+
+class ApiKeyRow(Base):
+    """BYOK vault row: the provider key is stored AES-GCM encrypted only."""
+
+    __tablename__ = "api_keys"
+
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(64), default="openrouter")
+    encrypted_key: Mapped[str] = mapped_column(Text)
+    key_last4: Mapped[str] = mapped_column(String(16), default="")
+    planner_model: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    vision_model: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    verifier_model: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
