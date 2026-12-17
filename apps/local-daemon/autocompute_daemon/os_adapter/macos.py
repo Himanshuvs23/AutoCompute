@@ -37,6 +37,11 @@ class MacOSAdapter(OSAdapter):
     def __init__(self) -> None:
         self._on_takeover: Callable[[str, float, float], None] | None = None
         self._tap_ref = None
+        self._on_talk_key: Callable[[bool, bool], None] | None = None
+
+    def set_talk_callbacks(self, on_key: Callable[[bool, bool], None]) -> None:
+        """Register a Ctrl+Space hold detector feed: on_key(ctrl_down, space_down)."""
+        self._on_talk_key = on_key
 
     # -- observation -------------------------------------------------------
     def capture_observation(self) -> Observation:
@@ -269,6 +274,7 @@ class MacOSAdapter(OSAdapter):
             | Quartz.CGEventMaskBit(Quartz.kCGEventLeftMouseDown)
             | Quartz.CGEventMaskBit(Quartz.kCGEventRightMouseDown)
             | Quartz.CGEventMaskBit(Quartz.kCGEventKeyDown)
+            | Quartz.CGEventMaskBit(Quartz.kCGEventKeyUp)
             | Quartz.CGEventMaskBit(Quartz.kCGEventScrollWheel)
         )
         tap = Quartz.CGEventTapCreate(

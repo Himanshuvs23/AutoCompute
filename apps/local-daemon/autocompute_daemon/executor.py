@@ -24,11 +24,22 @@ log = logging.getLogger("autocompute.daemon.executor")
 
 
 class DaemonExecutor:
-    def __init__(self, adapter: OSAdapter, *, config: DaemonConfig, monitor: TakeoverMonitor) -> None:
+    def __init__(self, adapter: OSAdapter, *, config: DaemonConfig, monitor: TakeoverMonitor,
+                 on_cursor=None) -> None:
         self.adapter = adapter
         self.config = config
         self.monitor = monitor
         self.workspace = config.workspace()
+        # Optional callback(x, y, label) fired for every synthetic move/click
+        # so Electron can render the visible agent cursor locally.
+        self.on_cursor = on_cursor
+
+    def _emit_cursor(self, x: int, y: int, label: str) -> None:
+        if self.on_cursor is not None:
+            try:
+                self.on_cursor(x, y, label)
+            except Exception as exc:  # noqa: BLE001 - cursor rendering must never break execution
+                log.debug("cursor event emission failed: %s", exc)
 
     # -- helpers ------------------------------------------------------------
     def _observation(self, task_id: str) -> dict[str, Any]:
@@ -65,11 +76,13 @@ class DaemonExecutor:
             if action == ActionType.HID_MOVE:
                 x, y = int(args.get("x", 0)), int(args.get("y", 0))
                 self.monitor.note_synthetic_move(x, y)
+                self._emit_cursor(x, y, "Moving")
                 self.adapter.move_mouse(x, y)
                 return self._result(command, True)
             if action == ActionType.HID_CLICK:
                 x, y = int(args.get("x", 0)), int(args.get("y", 0))
                 self.monitor.note_synthetic_move(x, y)
+                self._emit_cursor(x, y, str(args.get("label") or "Clicking"))
                 self.adapter.move_mouse(x, y)
                 self.adapter.click(x, y, button=str(args.get("button") or "left"),
                                    double=bool(args.get("double")))

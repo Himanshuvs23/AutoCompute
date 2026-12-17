@@ -28,6 +28,10 @@ from autocompute_protocol.messages import (
 )
 
 from autocompute_daemon.audio import classify_voice
+from autocompute_daemon.audio.hold import HoldToTalkDetector
+from autocompute_daemon.audio.parakeet import ParakeetTranscriber
+from autocompute_daemon.audio.recorder import AudioRecorder
+from autocompute_daemon.audio.tts import speak as tts_speak
 from autocompute_daemon.config import DaemonConfig
 from autocompute_daemon.executor import DaemonExecutor
 from autocompute_daemon.os_adapter import get_adapter
@@ -46,7 +50,13 @@ class Daemon:
             fight_threshold_px=self.config.cursor_fight_threshold_px,
             plane_height_px=self.config.takeover_plane_height_px,
         )
-        self.executor = DaemonExecutor(self.adapter, config=self.config, monitor=self.monitor)
+        self.hold_detector = HoldToTalkDetector()
+        self.recorder = AudioRecorder(ParakeetTranscriber())
+        self.executor = DaemonExecutor(self.adapter, config=self.config, monitor=self.monitor,
+                                       on_cursor=self._emit_cursor_event)
+        set_talk = getattr(self.adapter, "set_talk_callbacks", None)
+        if set_talk is not None:
+            set_talk(self._on_talk_key)
         self.current_task_id: str | None = None
         self._send: asyncio.Queue[dict] | None = None
 
@@ -60,6 +70,41 @@ class Daemon:
                 cursor_x=int(x), cursor_y=int(y),
             ).model_dump(mode="json")
             self._send.put_nowait(event)
+
+    def _emit_stdout_event(self, event: dict) -> None:
+        """JSON lines on stdout are the Electron channel (cursor/voice)."""
+        try:
+            print(json.dumps(event), flush=True)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("stdout event emit failed: %s", exc)
+
+    def _emit_cursor_event(self, x: int, y: int, label: str) -> None:
+        self._emit_stdout_event({
+            "type": "cursor_event", "x": x, "y": y, "label": label,
+            "state": "human_takeover" if not self.monitor.active else "acting",
+        })
+
+    def _on_talk_key(self, ctrl: bool, space_down: bool) -> None:
+        transition = self.hold_detector.feed(ctrl=ctrl, space_down=space_down)
+        if transition == "start":
+            self.recorder.start()
+            self._emit_stdout_event({"type": "voice_state", "recording": True})
+        elif transition == "stop":
+            self._finish_dictation()
+
+    def _finish_dictation(self) -> None:
+        self._emit_stdout_event({"type": "voice_state", "recording": False})
+        try:
+            transcript = self.recorder.stop()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("dictation failed: %s", exc)
+            return
+        if not transcript:
+            return
+        payload = self.handle_voice_transcript(transcript)
+        self._emit_stdout_event({"type": "voice_final", "transcript": transcript})
+        if self._send is not None:
+            self._send.put_nowait(payload)
 
     def handle_voice_transcript(self, transcript: str, task_id: str | None = None) -> dict:
         event = classify_voice(transcript)
@@ -125,7 +170,12 @@ class Daemon:
                         self.monitor.active = True
                         result = await asyncio.to_thread(self.executor.execute, command)
                         await ws.send(result.model_dump_json())
-                    elif mtype in ("approval_request", "stream_event"):
+                    elif mtype == "approval_request":
+                        log.info("cloud event: approval_request")
+                        prompt = (f"Approval needed: {msg.get('action')} "
+                                  f"— {msg.get('reason') or 'review in the app'}")
+                        asyncio.create_task(asyncio.to_thread(tts_speak, prompt))
+                    elif mtype == "stream_event":
                         log.info("cloud event: %s", mtype)
                     elif mtype == "takeover_request":
                         self.monitor.active = False
@@ -159,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--demo", action="store_true", help="capture one sanitized observation and exit")
     parser.add_argument("--token", default="", help="cloud JWT (or AUTOCOMPUTE_TOKEN)")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     import os
 
     daemon = Daemon(token=args.token or os.environ.get("AUTOCOMPUTE_TOKEN", ""))
