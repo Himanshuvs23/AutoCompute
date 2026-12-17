@@ -59,3 +59,25 @@ class InMemoryAuditLog:
 
 
 audit_log = InMemoryAuditLog()
+
+
+_audit_log_cache: InMemoryAuditLog | None = None
+
+
+def get_audit_log() -> InMemoryAuditLog:
+    """In-memory in dev; Postgres-backed (same interface) in production."""
+    global _audit_log_cache
+    if _audit_log_cache is not None:
+        return _audit_log_cache
+    from app.config import get_settings
+
+    settings = get_settings()
+    if settings.use_in_memory_stores:
+        _audit_log_cache = audit_log
+    else:
+        from app.db.audit_store import PostgresAuditLog
+        from app.db.session import init_db_sync
+
+        init_db_sync(settings.database_url)
+        _audit_log_cache = PostgresAuditLog(settings.database_url)
+    return _audit_log_cache

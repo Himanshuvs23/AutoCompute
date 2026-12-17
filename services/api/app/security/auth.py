@@ -76,3 +76,16 @@ def device_token_for(user_id: str, device_id: str) -> str:
         "exp": datetime.now(UTC) + timedelta(days=30),
     }
     return jwt.encode(payload, s.jwt_secret, algorithm=s.jwt_algorithm)
+
+
+def register_user(email: str, password: str) -> dict | None:
+    """Dev-mode registration into the in-memory demo store (None if exists)."""
+    if email in _DEMO_USERS:
+        return None
+    user = {
+        "id": "user_" + hashlib.sha256(email.encode()).hexdigest()[:12],
+        "email": email,
+        "password_hash": hash_password(password),
+    }
+    _DEMO_USERS[email] = user
+    return user

@@ -39,7 +39,7 @@ from langgraph.types import Command, interrupt
 
 from app.agent import llm as llm_mod
 from app.config import get_settings
-from app.memory import memory_store
+from app.memory import get_memory_store
 from app.security.policy import classify_action, detect_injection, wrap_untrusted
 from app.security.redaction import redact_text
 
@@ -487,7 +487,7 @@ async def summarize_node(state: AgentState) -> dict[str, Any]:
         )
         final_state = ControlState.COMPLETED.value
     try:
-        memory_store.update_from_turn(
+        get_memory_store().update_from_turn(
             user_id=state.get("user_id", ""),
             task_id=state.get("task_id", ""),
             user_text=goal,

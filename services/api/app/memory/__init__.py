@@ -77,5 +77,26 @@ class InMemoryMemoryStore:
         return "\n".join(parts)
 
 
-# Process-wide dev store (replaced by Postgres store in production wiring).
+# Process-wide dev store (Postgres store selected by factory in production).
 memory_store = InMemoryMemoryStore()
+
+_memory_store_cache: InMemoryMemoryStore | None = None
+
+
+def get_memory_store() -> InMemoryMemoryStore:
+    """In-memory in dev; Postgres-backed (same interface) in production."""
+    global _memory_store_cache
+    if _memory_store_cache is not None:
+        return _memory_store_cache
+    from app.config import get_settings
+
+    settings = get_settings()
+    if settings.use_in_memory_stores:
+        _memory_store_cache = memory_store
+    else:
+        from app.db.memory_store import PostgresMemoryStore
+        from app.db.session import init_db_sync
+
+        init_db_sync(settings.database_url)
+        _memory_store_cache = PostgresMemoryStore(settings.database_url)
+    return _memory_store_cache

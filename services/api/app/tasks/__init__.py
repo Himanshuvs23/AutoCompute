@@ -56,26 +56,32 @@ class InMemoryTaskStore:
     def __init__(self) -> None:
         self._tasks: dict[str, TaskRecord] = {}
 
-    def create(self, *, user_id: str, goal: str) -> TaskRecord:
+    async def create(self, *, user_id: str, goal: str) -> TaskRecord:
         task = TaskRecord(task_id=str(uuid.uuid4()), user_id=user_id, goal=goal)
         self._tasks[task.task_id] = task
         return task
 
-    def get(self, task_id: str, *, user_id: str) -> TaskRecord | None:
+    async def get(self, task_id: str, *, user_id: str) -> TaskRecord | None:
         task = self._tasks.get(task_id)
         if task is None or task.user_id != user_id:
             return None
         return task
 
-    def list_for_user(self, user_id: str) -> list[TaskRecord]:
+    async def list_for_user(self, user_id: str) -> list[TaskRecord]:
         rows = [t for t in self._tasks.values() if t.user_id == user_id]
         return sorted(rows, key=lambda t: t.created_at, reverse=True)
 
-    def append_event(self, task_id: str, event: dict) -> None:
+    async def append_event(self, task_id: str, event: dict) -> None:
         task = self._tasks.get(task_id)
         if task:
             task.events.append(event)
             task.updated_at = time.time()
+
+    async def save(self, record: TaskRecord) -> None:
+        self._tasks[record.task_id] = record
+
+    async def delete(self, task_id: str) -> None:
+        self._tasks.pop(task_id, None)
 
 
 task_store = InMemoryTaskStore()

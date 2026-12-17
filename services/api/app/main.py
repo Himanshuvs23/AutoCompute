@@ -29,21 +29,26 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from app.agent import llm as llm_mod
-from app.agent.checkpointer import build_graph_with_settings
+from app.agent.checkpointer import build_graph_async
 from app.agent.graph import Command, pending_interrupt, thread_config
-from app.audit import audit_log
+from app.audit import get_audit_log
 from app.config import Settings, get_settings
-from app.memory import memory_store
+from app.db import get_task_store, get_user_store
+from app.memory import get_memory_store
 from app.security import auth as auth_mod
 from app.security.policy import detect_injection
 from app.security.ratelimit import get_rate_limiter
-from app.tasks import TaskRecord, TaskStatus, task_store
+from app.tasks import TaskRecord, TaskStatus
 from app.ws.dispatcher import make_dispatcher, make_observe_fn
 from app.ws.manager import TaskSession, manager
 
 log = logging.getLogger("autocompute.api")
 
 VOICE_STOP_WORDS = {"stop", "pause", "take control", "takeover", "cancel"}
+
+# Stores selected once from settings (in-memory dev / Postgres prod).
+task_store = get_task_store()
+_user_store = get_user_store()  # None in dev (demo auth)
 
 
 def is_voice_stop(transcript: str) -> bool:
@@ -81,7 +86,7 @@ class VoiceRequest(BaseModel):
 
 
 async def _broadcast(session: TaskSession, record: TaskRecord, event: dict) -> None:
-    task_store.append_event(record.task_id, event)
+    await task_store.append_event(record.task_id, event)
     await manager.send_to_device(user_id=record.user_id, device_id=session.device_id,
                                  message=event)
 
@@ -96,21 +101,22 @@ def _stream_event(record: TaskRecord, stage: str, state: str, message: str) -> d
 async def run_task_graph(*, task_id: str, user_id: str, goal: str,
                          device_id: str | None = None) -> dict:
     """Run one task to completion, pausing at approval/takeover interrupts."""
-    record = task_store.get(task_id, user_id=user_id)
+    record = await task_store.get(task_id, user_id=user_id)
     if record is None:
         raise KeyError(task_id)
     session = manager.session(task_id, user_id, device_id)
     record.status = TaskStatus.RUNNING
     record.control_state = ControlState.AI_ACTIVE.value
+    await task_store.save(record)
 
-    graph = build_graph_with_settings()
+    graph = await build_graph_async()
     config = thread_config(task_id, dispatcher=make_dispatcher(session, user_id=user_id),
                            observe_fn=make_observe_fn(session))
     initial = {
         "user_id": user_id,
         "task_id": task_id,
         "goal": goal,
-        "memory_context": memory_store.context_for(user_id, task_id),
+        "memory_context": get_memory_store().context_for(user_id, task_id),
         "max_steps": get_settings().agent_max_steps,
         "observations": [],
         "completed_actions": [],
@@ -128,6 +134,7 @@ async def run_task_graph(*, task_id: str, user_id: str, goal: str,
                          else TaskStatus.HUMAN_TAKEOVER)
         record.control_state = (ControlState.WAITING_APPROVAL.value if kind == "approval_request"
                                 else ControlState.HUMAN_TAKEOVER.value)
+        await task_store.save(record)
         await _broadcast(session, record, _stream_event(
             record, kind, record.control_state, str(intr.get("message") or intr)))
         # Park until the user approves / resumes (WS decision, REST resume,
@@ -142,6 +149,7 @@ async def run_task_graph(*, task_id: str, user_id: str, goal: str,
         session.clear_takeover()
         record.status = TaskStatus.RUNNING
         record.control_state = ControlState.AI_ACTIVE.value
+        await task_store.save(record)
         result = await graph.ainvoke(Command(resume=payload), config=config)
 
     final = result if isinstance(result, dict) else {}
@@ -151,6 +159,7 @@ async def run_task_graph(*, task_id: str, user_id: str, goal: str,
     record.control_state = str(final.get("control_state") or ControlState.COMPLETED.value)
     record.status = (TaskStatus.ABORTED if record.control_state == ControlState.ABORTED.value
                      else TaskStatus.COMPLETED)
+    await task_store.save(record)
     await _broadcast(session, record, _stream_event(
         record, "completed", record.control_state, record.final_summary or "done"))
     return {"task_id": task_id, "status": record.status.value, "summary": record.final_summary}
@@ -166,7 +175,10 @@ def _resolve_resume(session: TaskSession | None, payload: dict) -> bool:
 # --- app wiring ---------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    auth_mod.seed_demo_user()
+    if _user_store is not None:
+        _user_store.ensure_demo_user()
+    else:
+        auth_mod.seed_demo_user()
     yield
 
 
@@ -211,13 +223,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allowed = _auth_limiter.allow(client_ip)
         if not allowed:
             raise HTTPException(status_code=429, detail="too_many_attempts")
-        user = auth_mod.authenticate(body.email, body.password)
+        user = (_user_store.authenticate(body.email, body.password) if _user_store is not None
+                else auth_mod.authenticate(body.email, body.password))
         if user is None:
-            audit_log.record(user_id="anonymous", event="auth.login_failed",
+            get_audit_log().record(user_id="anonymous", event="auth.login_failed",
                              detail=f"email={body.email} ip={client_ip}")
             raise HTTPException(status_code=401, detail="invalid_credentials")
-        audit_log.record(user_id=user["id"], event="auth.login_success",
+        get_audit_log().record(user_id=user["id"], event="auth.login_success",
                          detail=f"ip={client_ip}")
+        token = auth_mod.create_access_token(
+            user_id=user["id"], email=user["email"], device_id=body.device_id)
+        return {"access_token": token, "token_type": "bearer",
+                "user_id": user["id"], "email": user["email"]}
+
+    @app.post("/api/auth/register", status_code=201)
+    async def register(body: LoginRequest) -> dict:
+        if _user_store is not None:
+            user = _user_store.create_user(body.email, body.password, body.device_id)
+        else:
+            user = auth_mod.register_user(body.email, body.password)
+        if user is None:
+            raise HTTPException(status_code=409, detail="email_already_registered")
+        get_audit_log().record(user_id=user["id"], event="auth.registered", detail=body.email)
         token = auth_mod.create_access_token(
             user_id=user["id"], email=user["email"], device_id=body.device_id)
         return {"access_token": token, "token_type": "bearer",
@@ -242,8 +269,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/tasks", status_code=201)
     async def create_task(body: TaskCreate, request: Request) -> dict:
         user = require_user(request)
-        record = task_store.create(user_id=user["user_id"], goal=body.goal)
-        audit_log.record(user_id=user["user_id"], event="task.created",
+        record = await task_store.create(user_id=user["user_id"], goal=body.goal)
+        get_audit_log().record(user_id=user["user_id"], event="task.created",
                          task_id=record.task_id, detail=body.goal)
         manager.session(record.task_id, user["user_id"], body.device_id or user.get("device_id"))
         asyncio.create_task(run_task_graph(task_id=record.task_id, user_id=user["user_id"],
@@ -253,12 +280,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/tasks")
     async def list_tasks(request: Request) -> list[dict]:
         user = require_user(request)
-        return [t.to_dict() for t in task_store.list_for_user(user["user_id"])]
+        return [t.to_dict() for t in await task_store.list_for_user(user["user_id"])]
 
     @app.get("/api/tasks/{task_id}")
     async def get_task(task_id: str, request: Request) -> dict:
         user = require_user(request)
-        record = task_store.get(task_id, user_id=user["user_id"])
+        record = await task_store.get(task_id, user_id=user["user_id"])
         if record is None:
             raise HTTPException(status_code=404, detail="task_not_found")
         return record.to_dict()
@@ -266,11 +293,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/tasks/{task_id}/resume")
     async def resume_task(task_id: str, body: ResumeRequest, request: Request) -> dict:
         user = require_user(request)
-        record = task_store.get(task_id, user_id=user["user_id"])
+        record = await task_store.get(task_id, user_id=user["user_id"])
         if record is None:
             raise HTTPException(status_code=404, detail="task_not_found")
         session = manager.get_session(task_id)
-        audit_log.record(user_id=user["user_id"], event="task.resume",
+        get_audit_log().record(user_id=user["user_id"], event="task.resume",
                          task_id=task_id, detail=f"approved={body.approved}")
         ok = _resolve_resume(session, {
             "approved": body.approved,
@@ -283,36 +310,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/tasks/{task_id}/takeover")
     async def takeover(task_id: str, request: Request) -> dict:
         user = require_user(request)
-        record = task_store.get(task_id, user_id=user["user_id"])
+        record = await task_store.get(task_id, user_id=user["user_id"])
         if record is None:
             raise HTTPException(status_code=404, detail="task_not_found")
         session = manager.session(task_id, user["user_id"])
         session.arm_takeover()
-        audit_log.record(user_id=user["user_id"], event="task.takeover", task_id=task_id)
+        get_audit_log().record(user_id=user["user_id"], event="task.takeover", task_id=task_id)
         record.status = TaskStatus.HUMAN_TAKEOVER
         record.control_state = ControlState.HUMAN_TAKEOVER.value
+        await task_store.save(record)
         return {"task_id": task_id, "state": "human_takeover",
                 "reason": TakeoverReason.USER_BUTTON.value}
 
     @app.post("/api/tasks/{task_id}/voice")
     async def voice(task_id: str, body: VoiceRequest, request: Request) -> dict:
         user = require_user(request)
-        record = task_store.get(task_id, user_id=user["user_id"])
+        record = await task_store.get(task_id, user_id=user["user_id"])
         if record is None:
             raise HTTPException(status_code=404, detail="task_not_found")
         session = manager.session(task_id, user["user_id"])
         if is_voice_stop(body.transcript):
-            audit_log.record(user_id=user["user_id"], event="task.voice_stop",
+            get_audit_log().record(user_id=user["user_id"], event="task.voice_stop",
                              task_id=task_id, detail=body.transcript)
             session.arm_takeover()
             record.status = TaskStatus.HUMAN_TAKEOVER
             record.control_state = ControlState.HUMAN_TAKEOVER.value
+            await task_store.save(record)
             return {"task_id": task_id, "action": "takeover", "transcript": body.transcript}
         # Non-stop voice: resolve a pending interrupt with the transcript as
         # the human's instruction, else just record it in the task timeline.
         payload = {"approved": True, "resume": True, "voice_transcript": body.transcript}
         resumed = _resolve_resume(session, payload)
-        task_store.append_event(task_id, {"stage": "voice", "transcript": body.transcript,
+        await task_store.append_event(task_id, {"stage": "voice", "transcript": body.transcript,
                                           "resumed": resumed})
         return {"task_id": task_id, "action": "resumed" if resumed else "recorded",
                 "transcript": body.transcript}
@@ -354,11 +383,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     task_id_take = str(msg.get("task_id", ""))
                     sess = manager.session(task_id_take, user_id, device_id)
                     sess.arm_takeover()
-                    record = task_store.get(task_id_take, user_id=user_id)
+                    record = await task_store.get(task_id_take, user_id=user_id)
                     if record:
                         record.status = TaskStatus.HUMAN_TAKEOVER
                         record.control_state = ControlState.HUMAN_TAKEOVER.value
-                        task_store.append_event(task_id_take, {"stage": "human_takeover", **msg})
+                        await task_store.append_event(task_id_take, {"stage": "human_takeover", **msg})
                 elif mtype == "approval_decision":
                     sess = manager.get_session(str(msg.get("task_id", "")))
                     _resolve_resume(sess, {
@@ -377,7 +406,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                                "voice_transcript": transcript})
                 elif mtype == "task_create":
                     goal = str(msg.get("goal", ""))
-                    record = task_store.create(user_id=user_id, goal=goal)
+                    record = await task_store.create(user_id=user_id, goal=goal)
                     manager.session(record.task_id, user_id, device_id)
                     asyncio.create_task(run_task_graph(
                         task_id=record.task_id, user_id=user_id, goal=goal, device_id=device_id))

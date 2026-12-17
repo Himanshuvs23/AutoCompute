@@ -34,6 +34,7 @@ dev = [
 prod = [
   "psycopg[binary]>=3.2",
   "asyncpg>=0.29",
+  "sqlalchemy[asyncio]>=2.0",
   "redis>=5.0",
   "arq>=0.26",
   "sentry-sdk[fastapi]>=2.0",

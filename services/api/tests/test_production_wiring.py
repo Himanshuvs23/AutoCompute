@@ -28,6 +28,14 @@ def test_graph_builds_with_settings_checkpointer():
     assert graph is not None
 
 
+async def test_async_checkpointer_in_memory():
+    from app.agent.checkpointer import get_async_checkpointer
+
+    s = Settings(_env_file=None, use_in_memory_stores=True)
+    saver = await get_async_checkpointer(s)
+    assert isinstance(saver, MemorySaver)
+
+
 def test_in_memory_rate_limiter_blocks_after_limit():
     lim = InMemoryRateLimiter(limit=3, window=60.0)
     assert [lim.allow("1.2.3.4") for _ in range(3)] == [True, True, True]
