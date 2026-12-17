@@ -1,0 +1,159 @@
+"""GUI control loop: observe → decide → annotate → policy → act → verify.
+
+Deliberately a plain synchronous orchestrator in this slice; each phase is
+a single function so it lifts directly into a LangGraph StateGraph
+(inspect → decide → guard → execute → verify) next slice without changing
+the Swift IPC contract.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import time
+
+from autocompute_controller.policy import check_action
+from autocompute_controller.protocol import GuiAction, normalised_to_points
+
+log = logging.getLogger("autocompute.controller.loop")
+
+
+def _hash(value: str | None) -> str:
+    return hashlib.sha256((value or "").encode()).hexdigest()[:12]
+
+
+class GuiLoop:
+    def __init__(self, client, decider, *, max_steps: int = 25, annotate: bool = True,
+                 execute: bool = True) -> None:
+        self.client = client
+        self.decider = decider
+        self.max_steps = max_steps
+        self.annotate_enabled = annotate
+        self.execute_enabled = execute
+
+    # -- observation ---------------------------------------------------------
+    def observe(self) -> dict:
+        capture = self.client.request("capture", {"max_width": 1600}, timeout=30)
+        try:
+            ax = self.client.request("ax_tree", {"max_nodes": 150, "max_depth": 5}, timeout=20)
+        except Exception:  # noqa: BLE001 - AX is best-effort enrichment
+            ax = {"nodes": []}
+        return {
+            "screenshot_b64": capture.get("screenshot_b64") if not capture.get("blocked_sensitive_app") else None,
+            "blocked_sensitive_app": bool(capture.get("blocked_sensitive_app")),
+            "active_app": capture.get("active_app") or ax.get("name") or "",
+            "window_title": capture.get("window_title") or ax.get("window_title") or "",
+            "display_w_pt": float(capture.get("display_width_pt") or 0),
+            "display_h_pt": float(capture.get("display_height_pt") or 0),
+            "ax": ax,
+            "capture_hash": _hash(capture.get("screenshot_b64") if isinstance(capture.get("screenshot_b64"), str) else None),
+        }
+
+    def _takeover_pending(self) -> bool:
+        events = getattr(self.client, "events", None)
+        if events is None:
+            return False
+        found = False
+        while True:
+            try:
+                event = events.get_nowait()
+            except Exception:  # noqa: BLE001 - queue.Empty
+                break
+            if isinstance(event, dict) and event.get("type") == "takeover":
+                found = True
+        return found
+
+    # -- execution mapping -----------------------------------------------------
+    def _points(self, action: GuiAction, obs: dict) -> tuple[float, float]:
+        return normalised_to_points(action.x or 0, action.y or 0, obs["display_w_pt"], obs["display_h_pt"])
+
+    def _annotate(self, action: GuiAction, obs: dict) -> None:
+        if not self.annotate_enabled or action.x is None or action.y is None:
+            return
+        if obs["display_w_pt"] <= 0:
+            return
+        x, y = self._points(action, obs)
+        self.client.request("annotate", {
+            "x": max(0.0, x - 80), "y": max(0.0, y - 40),
+            "width": 160, "height": 80,
+            "label": action.label or action.reason or action.type,
+            "color": "green", "duration_ms": 450,
+        }, timeout=10)
+
+    def _execute(self, action: GuiAction, obs: dict) -> None:
+        t = action.type
+        if t == "move":
+            x, y = self._points(action, obs)
+            self.client.request("mouse_move", {"x": x, "y": y, "label": action.label}, timeout=10)
+        elif t in {"click", "double_click", "right_click"}:
+            x, y = self._points(action, obs)
+            self.client.request("mouse_click", {
+                "x": x, "y": y,
+                "button": "right" if t == "right_click" else "left",
+                "double": t == "double_click",
+                "label": action.label or "Clicking",
+            }, timeout=15)
+        elif t == "drag":
+            fx, fy = normalised_to_points(action.from_x or 0, action.from_y or 0,
+                                          obs["display_w_pt"], obs["display_h_pt"])
+            tx, ty = self._points(action, obs)
+            self.client.request("mouse_drag", {"from_x": fx, "from_y": fy, "to_x": tx, "to_y": ty}, timeout=20)
+        elif t == "type":
+            self.client.request("type_text", {"text": action.text or ""}, timeout=30)
+        elif t == "hotkey":
+            self.client.request("hotkey", {"keys": action.keys}, timeout=10)
+        elif t == "scroll":
+            self.client.request("scroll", {"dx": action.dx, "dy": action.dy}, timeout=10)
+        elif t == "activate_app":
+            self.client.request("activate_app", {"name": action.app_name, "bundle_id": action.bundle_id}, timeout=15)
+        elif t == "wait":
+            time.sleep(min(max(action.seconds, 0.0), 5.0))
+
+    # -- main loop ---------------------------------------------------------------
+    def run(self, goal: str) -> dict:
+        steps: list[dict] = []
+        for _ in range(self.max_steps):
+            if self._takeover_pending():
+                return {"status": "paused_human_takeover", "steps": steps,
+                        "summary": "Human took control; loop paused before acting."}
+            obs = self.observe()
+            if obs["blocked_sensitive_app"]:
+                return {"status": "failed", "steps": steps,
+                        "summary": "Sensitive app on screen — refusing to observe or act."}
+            action = self.decider.decide(obs, goal, steps)
+            verdict = check_action(action.type, action.model_dump(),
+                                   capture_blocked=obs["blocked_sensitive_app"])
+            if not verdict.allowed:
+                steps.append({"action": action.model_dump(), "verified": False,
+                              "note": f"policy_blocked:{verdict.reason}"})
+                return {"status": "failed", "steps": steps,
+                        "summary": f"Blocked by safety policy: {verdict.reason}"}
+            if action.type == "done":
+                steps.append({"action": action.model_dump(), "verified": True, "note": action.reason})
+                return {"status": "completed", "steps": steps,
+                        "summary": action.reason or "Task completed."}
+            if action.type == "fail":
+                steps.append({"action": action.model_dump(), "verified": False, "note": action.reason})
+                return {"status": "failed", "steps": steps,
+                        "summary": action.reason or "Agent reported failure."}
+
+            self._annotate(action, obs)
+            if self._takeover_pending():
+                return {"status": "paused_human_takeover", "steps": steps,
+                        "summary": "Human took control during annotation; no action executed."}
+            if self.execute_enabled:
+                self._execute(action, obs)
+            after = self.observe() if self.execute_enabled else obs
+            verified = (
+                after["capture_hash"] != obs["capture_hash"]
+                or after["active_app"] != obs["active_app"]
+                or after["window_title"] != obs["window_title"]
+            )
+            steps.append({
+                "action": action.model_dump(),
+                "verified": bool(verified),
+                "note": f"{obs['active_app']} → {after['active_app']}",
+            })
+            log.info("step %s verified=%s (%s)", action.type, verified, action.label)
+        return {"status": "failed", "steps": steps,
+                "summary": f"Exceeded max_steps={self.max_steps} without completing."}

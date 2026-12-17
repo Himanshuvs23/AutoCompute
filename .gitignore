@@ -35,3 +35,6 @@ generated/
 ._cache/
 *.code-workspace
 *.tsbuildinfo
+
+# Swift build artifacts
+apps/local-controller/swift/.build/

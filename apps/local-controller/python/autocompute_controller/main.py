@@ -1,0 +1,111 @@
+"""Local controller CLI.
+
+Usage (from repo root):
+    .venv/bin/python -m autocompute_controller.main ping
+    .venv/bin/python -m autocompute_controller.main permissions
+    .venv/bin/python -m autocompute_controller.main capture-demo --out /tmp/shot.jpg
+    .venv/bin/python -m autocompute_controller.main run --goal "open Calculator and type 7" --decider heuristic
+    AUTOCOMPUTE_BYOK_API_KEY=... .venv/bin/python -m autocompute_controller.main run --goal "..." --decider model
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import sys
+from pathlib import Path
+
+from autocompute_controller.client import HelperError, SwiftHelperClient
+from autocompute_controller.loop import GuiLoop
+from autocompute_controller.model import DirectModelDecider, HeuristicDecider, resolve_provider_config
+
+
+def default_helper_path() -> str:
+    configured = os.environ.get("AUTOCOMPUTE_SWIFT_HELPER")
+    if configured:
+        return configured
+    repo_root = Path(__file__).resolve().parents[4]
+    for candidate in (
+        repo_root / "apps/local-controller/swift/.build/debug/AutoComputeHelper",
+        repo_root / "apps/local-controller/swift/.build/release/AutoComputeHelper",
+    ):
+        if candidate.exists():
+            return str(candidate)
+    return str(repo_root / "apps/local-controller/swift/.build/debug/AutoComputeHelper")
+
+
+def build_decider(kind: str, client: SwiftHelperClient):
+    if kind == "heuristic":
+        return HeuristicDecider()
+    config = resolve_provider_config(client)
+    if config is None:
+        raise SystemExit(
+            "No BYOK key found. Set AUTOCOMPUTE_BYOK_API_KEY (and optionally "
+            "AUTOCOMPUTE_BYOK_BASE_URL/_MODEL), or store one in the Keychain "
+            "via the Electron Settings UI (account: byok:<provider>)."
+        )
+    return DirectModelDecider(config)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="autocompute-controller")
+    parser.add_argument("--helper", default=default_helper_path(), help="path to AutoComputeHelper binary")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("ping")
+    sub.add_parser("permissions")
+    capture_cmd = sub.add_parser("capture-demo")
+    capture_cmd.add_argument("--out", default="/tmp/autocompute-capture.jpg")
+    run_cmd = sub.add_parser("run")
+    run_cmd.add_argument("--goal", required=True)
+    run_cmd.add_argument("--max-steps", type=int, default=25)
+    run_cmd.add_argument("--decider", choices=["model", "heuristic"], default="model")
+    run_cmd.add_argument("--dry-run", action="store_true", help="annotate intent but do not execute HID actions")
+    args = parser.parse_args(argv)
+
+    try:
+        with SwiftHelperClient(args.helper) as client:
+            if args.command == "ping":
+                print(json.dumps(client.ping()))
+            elif args.command == "permissions":
+                print(json.dumps(client.permissions(), indent=2))
+            elif args.command == "capture-demo":
+                result = client.capture()
+                if result.get("blocked_sensitive_app"):
+                    print(json.dumps({"blocked_sensitive_app": True, "active_app": result.get("active_app")}, indent=2))
+                    return 2
+                raw = base64.b64decode(result.get("screenshot_b64") or "")
+                Path(args.out).write_bytes(raw)
+                ax = client.ax_tree()
+                print(json.dumps({
+                    "saved": args.out, "bytes": len(raw),
+                    "active_app": result.get("active_app"),
+                    "window_title": result.get("window_title"),
+                    "ax_nodes": len(ax.get("nodes") or []),
+                }, indent=2))
+            elif args.command == "run":
+                decider = build_decider(args.decider, client)
+                loop = GuiLoop(client, decider, max_steps=args.max_steps, execute=not args.dry_run)
+                outcome = loop.run(args.goal)
+                print(json.dumps({
+                    "status": outcome["status"], "summary": outcome["summary"],
+                    "steps": [{"type": s["action"]["type"], "label": s["action"].get("label"),
+                               "verified": s["verified"], "note": s.get("note")} for s in outcome["steps"]],
+                }, indent=2))
+                return 0 if outcome["status"] == "completed" else 1
+    except HelperError as exc:
+        print(json.dumps({"error": exc.code, "message": exc.message}), file=sys.stderr)
+        return 1
+    except FileNotFoundError:
+        print(json.dumps({
+            "error": "helper_not_found",
+            "message": f"Swift helper not found at {args.helper} — build it with: "
+                       "swift build --package-path apps/local-controller/swift",
+        }), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

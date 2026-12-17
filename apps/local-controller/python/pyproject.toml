@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autocompute-controller"
+version = "0.1.0"
+description = "AutoCompute Python AI controller: LangGraph-ready GUI loop over the Swift helper IPC"
+requires-python = ">=3.11"
+dependencies = [
+  "autocompute-protocol",
+  "pydantic>=2.7",
+  "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0",
+  "pytest-asyncio>=0.24",
+  "ruff>=0.6",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["autocompute_controller*"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
