@@ -65,6 +65,8 @@ def main(argv: list[str] | None = None) -> int:
     run_cmd.add_argument("--max-steps", type=int, default=25)
     run_cmd.add_argument("--decider", choices=["model", "heuristic"], default="model")
     run_cmd.add_argument("--dry-run", action="store_true", help="annotate intent but do not execute HID actions")
+    run_cmd.add_argument("--interactive-confirm", action="store_true",
+                         help="prompt on the terminal before Tier-2 (financial/consequential) actions")
     args = parser.parse_args(argv)
 
     try:
@@ -92,7 +94,16 @@ def main(argv: list[str] | None = None) -> int:
                 }, indent=2))
             elif args.command == "run":
                 decider = build_decider(args.decider, client)
-                loop = GuiLoop(client, decider, max_steps=args.max_steps, execute=not args.dry_run)
+
+                def _terminal_confirmer(action, verdict) -> bool:
+                    answer = input(f"[approval needed: {verdict.reason}] execute "
+                                   f"{action.type} {action.label or ''}? [y/N] ")
+                    return answer.strip().lower() in {"y", "yes"}
+
+                loop = GuiLoop(
+                    client, decider, max_steps=args.max_steps, execute=not args.dry_run,
+                    confirmer=_terminal_confirmer if args.interactive_confirm else None,
+                )
                 outcome = loop.run(args.goal)
                 print(json.dumps({
                     "status": outcome["status"], "summary": outcome["summary"],

@@ -277,6 +277,16 @@ export interface UserSettings {
   };
   mcp_servers: McpServerDraft[];
   advanced: { agent_max_steps: number; workspace_root: string };
+  safety: {
+    block_sensitive_apps: boolean;
+    trash_only_delete: boolean;
+    confirm_financial_operations: boolean;
+    confirm_external_sends: boolean;
+    allow_app_installs: boolean;
+    allow_permanent_delete: boolean;
+    allow_elevated_terminal: boolean;
+    allow_sensitive_app_control: boolean;
+  };
 }
 
 export interface SettingsPayload {

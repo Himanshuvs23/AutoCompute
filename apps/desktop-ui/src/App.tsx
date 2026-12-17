@@ -32,6 +32,16 @@ const DEFAULT_SETTINGS: UserSettings = {
   },
   mcp_servers: [],
   advanced: { agent_max_steps: 25, workspace_root: "~/AIWorkspace" },
+  safety: {
+    block_sensitive_apps: true,
+    trash_only_delete: true,
+    confirm_financial_operations: true,
+    confirm_external_sends: true,
+    allow_app_installs: false,
+    allow_permanent_delete: false,
+    allow_elevated_terminal: false,
+    allow_sensitive_app_control: false,
+  },
 };
 
 export default function App() {

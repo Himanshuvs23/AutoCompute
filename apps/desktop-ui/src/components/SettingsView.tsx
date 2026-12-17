@@ -10,7 +10,7 @@ import {
   type UserSettings,
 } from "../api";
 
-type SettingsTab = "models" | "mcp" | "skills" | "plugins" | "memory" | "voice" | "daemon" | "advanced";
+type SettingsTab = "models" | "mcp" | "skills" | "plugins" | "memory" | "voice" | "safety" | "daemon" | "advanced";
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "models", label: "Models & BYOK keys" },
@@ -19,6 +19,7 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "plugins", label: "Plugins" },
   { id: "memory", label: "Memory & habits" },
   { id: "voice", label: "Voice" },
+  { id: "safety", label: "Safety" },
   { id: "daemon", label: "Daemon & permissions" },
   { id: "advanced", label: "Advanced" },
 ];
@@ -453,6 +454,10 @@ export default function SettingsView({ client, devices, onSettingsChange, notify
         </div>
       )}
 
+      {tab === "safety" && (
+        <SafetyTab settings={settings} onSave={(patch) => void saveSettings(patch, "Safety settings saved.")} />
+      )}
+
       {tab === "daemon" && (
         <div className="card" role="tabpanel" aria-label="Daemon and permissions">
           <h3>Daemon &amp; permissions</h3>
@@ -712,6 +717,67 @@ function MemoryTab({ client, notify }: { client: ApiClient; notify: (m: string) 
         </label>
         <button type="submit" disabled={!key.trim() || !value.trim()}>Add memory</button>
       </form>
+    </div>
+  );
+}
+
+
+const LOCKED_SAFETY = [
+  { key: "allow_app_installs", label: "Allow autonomous software installs", lockedValue: false },
+  { key: "allow_permanent_delete", label: "Allow permanent deletion (Trash-only always)", lockedValue: false },
+  { key: "allow_elevated_terminal", label: "Allow elevated terminal (sudo/root)", lockedValue: false },
+  { key: "allow_sensitive_app_control", label: "Allow controlling password/banking apps", lockedValue: false },
+  { key: "trash_only_delete", label: "Trash-only deletion (recoverable)", lockedValue: true },
+  { key: "confirm_financial_operations", label: "Confirm financial operations with you", lockedValue: true },
+  { key: "confirm_external_sends", label: "Confirm emails/messages before sending", lockedValue: true },
+] as const;
+
+function SafetyTab({
+  settings,
+  onSave,
+}: {
+  settings: UserSettings;
+  onSave: (patch: Partial<UserSettings>) => void;
+}) {
+  const [blockSensitive, setBlockSensitive] = useState(settings.safety?.block_sensitive_apps !== false);
+  return (
+    <div className="card" role="tabpanel" aria-label="Safety settings">
+      <h3>Safety — constitutional limits</h3>
+      <p className="muted small">
+        These limits are hard-coded in the permission gateway (cloud + local controller + native
+        helper). Locked items cannot be enabled by you or by the agent — see docs/constitution.md.
+        Passwords/PINs are always typed by you; permanent deletion and account deletion are
+        never executed by the agent.
+      </p>
+      <ul className="setting-list">
+        <li className="setting-row">
+          <label>
+            <input
+              type="checkbox"
+              aria-label="Block sensitive apps"
+              checked={blockSensitive}
+              onChange={(e) => setBlockSensitive(e.target.checked)}
+            />{" "}
+            <strong>Block sensitive apps</strong>
+          </label>
+          <span className="muted small">Password managers, Mail, Messages, Contacts, Photos, banking/payment windows cannot be captured or controlled.</span>
+        </li>
+        {LOCKED_SAFETY.map((item) => (
+          <li key={item.key} className="setting-row">
+            <label>
+              <input type="checkbox" checked={item.lockedValue} disabled aria-label={`${item.label} (locked)`} />{" "}
+              <strong>{item.label}</strong>
+            </label>
+            <span className="chip-candidate">Locked</span>
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        onClick={() => onSave({ safety: { ...settings.safety, block_sensitive_apps: blockSensitive } })}
+      >
+        Save safety settings
+      </button>
     </div>
   );
 }

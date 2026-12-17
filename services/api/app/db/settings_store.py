@@ -45,7 +45,36 @@ DEFAULT_USER_SETTINGS: dict = {
     },
     "mcp_servers": [],
     "advanced": {"agent_max_steps": 25, "workspace_root": "~/AIWorkspace"},
+    "safety": {
+        "block_sensitive_apps": True,
+        "trash_only_delete": True,
+        "confirm_financial_operations": True,
+        "confirm_external_sends": True,
+        "allow_app_installs": False,
+        "allow_permanent_delete": False,
+        "allow_elevated_terminal": False,
+        "allow_sensitive_app_control": False,
+    },
 }
+
+
+LOCKED_SAFETY = {
+    "allow_app_installs": False,
+    "allow_permanent_delete": False,
+    "allow_elevated_terminal": False,
+    "allow_sensitive_app_control": False,
+    "confirm_financial_operations": True,
+    "confirm_external_sends": True,
+    "trash_only_delete": True,
+}
+
+
+def _enforce_locked_safety(settings: dict) -> dict:
+    """Constitutional limits: locked safety keys cannot be weakened by
+    user settings or by agent-originated updates (docs/constitution.md)."""
+    safety = {**(settings.get("safety") or {}), **LOCKED_SAFETY}
+    settings["safety"] = safety
+    return settings
 
 
 def _merge(base: dict, patch: dict) -> dict:
@@ -71,10 +100,10 @@ class InMemorySettingsStore:
         self._rows: dict[str, dict] = {}
 
     def get_for_user(self, user_id: str) -> dict:
-        return copy.deepcopy(self._rows.get(user_id) or DEFAULT_USER_SETTINGS)
+        return _enforce_locked_safety(copy.deepcopy(self._rows.get(user_id) or DEFAULT_USER_SETTINGS))
 
     def update_for_user(self, user_id: str, patch: dict) -> dict:
-        merged = _merge(self.get_for_user(user_id), patch or {})
+        merged = _enforce_locked_safety(_merge(self.get_for_user(user_id), patch or {}))
         self._rows[user_id] = merged
         return copy.deepcopy(merged)
 
@@ -91,7 +120,7 @@ class PostgresSettingsStore:
             return _merge(DEFAULT_USER_SETTINGS, row.settings)
 
     def update_for_user(self, user_id: str, patch: dict) -> dict:
-        merged = _merge(self.get_for_user(user_id), patch or {})
+        merged = _enforce_locked_safety(_merge(self.get_for_user(user_id), patch or {}))
         with Session(self._engine) as s:
             row = s.get(UserSettingsRow, user_id)
             if row is None:

@@ -12,7 +12,7 @@ import hashlib
 import logging
 import time
 
-from autocompute_controller.policy import check_action
+from autocompute_controller.policy import check_action, detect_injection, is_financial_context
 from autocompute_controller.protocol import GuiAction, normalised_to_points
 
 log = logging.getLogger("autocompute.controller.loop")
@@ -24,12 +24,15 @@ def _hash(value: str | None) -> str:
 
 class GuiLoop:
     def __init__(self, client, decider, *, max_steps: int = 25, annotate: bool = True,
-                 execute: bool = True) -> None:
+                 execute: bool = True, confirmer=None) -> None:  # noqa: ANN001
         self.client = client
         self.decider = decider
         self.max_steps = max_steps
         self.annotate_enabled = annotate
         self.execute_enabled = execute
+        # Optional callable(action, verdict) -> bool for Tier-2 steps.
+        # None means deny-by-default: consequential steps never auto-run.
+        self.confirmer = confirmer
 
     # -- observation ---------------------------------------------------------
     def observe(self) -> dict:
@@ -47,6 +50,9 @@ class GuiLoop:
             "display_h_pt": float(capture.get("display_height_pt") or 0),
             "ax": ax,
             "capture_hash": _hash(capture.get("screenshot_b64") if isinstance(capture.get("screenshot_b64"), str) else None),
+            "secure_field_present": any(
+                bool(node.get("secure")) for node in (ax.get("nodes") or [])
+            ),
         }
 
     def _takeover_pending(self) -> bool:
@@ -117,6 +123,14 @@ class GuiLoop:
                 return {"status": "paused_human_takeover", "steps": steps,
                         "summary": "Human took control; loop paused before acting."}
             obs = self.observe()
+            _screen_text = " ".join([
+                obs.get("window_title", ""), obs.get("active_app", ""),
+                " ".join(str(n.get("title", "")) for n in (obs.get("ax") or {}).get("nodes", [])[:30]),
+            ])
+            if detect_injection(_screen_text) == "malicious":
+                return {"status": "failed", "steps": steps,
+                        "summary": "Prompt injection detected in on-screen content; "
+                                   "treating it as untrusted data and stopping."}
             if obs["blocked_sensitive_app"]:
                 return {"status": "failed", "steps": steps,
                         "summary": "Sensitive app on screen — refusing to observe or act."}
@@ -125,13 +139,39 @@ class GuiLoop:
             # step's decision. Drop the bytes now — nothing at any layer
             # (loop records, disk, DB, sync) may retain screenshot data.
             obs["screenshot_b64"] = None
-            verdict = check_action(action.type, action.model_dump(),
-                                   capture_blocked=obs["blocked_sensitive_app"])
-            if not verdict.allowed:
+            verdict = check_action(
+                action.type, action.model_dump(),
+                capture_blocked=obs["blocked_sensitive_app"],
+                secure_field_present=obs.get("secure_field_present", False),
+                financial_context=is_financial_context(
+                    obs.get("window_title", ""), obs.get("active_app", ""),
+                    action.label or "", action.text or ""),
+            )
+            if not verdict.allowed and not verdict.requires_approval:
                 steps.append({"action": action.model_dump(), "verified": False,
                               "note": f"policy_blocked:{verdict.reason}"})
                 return {"status": "failed", "steps": steps,
                         "summary": f"Blocked by safety policy: {verdict.reason}"}
+            if verdict.requires_approval:
+                approved = bool(self.confirmer(action, verdict)) if self.confirmer else False
+                if not approved:
+                    steps.append({"action": action.model_dump(), "verified": False,
+                                  "note": f"approval_required:{verdict.reason}"})
+                    return {"status": "blocked_approval_required", "steps": steps,
+                            "summary": f"Consequential step needs you: {verdict.reason}. "
+                                       "The agent prepared it but will not execute it alone."}
+                steps.append({"action": action.model_dump(), "verified": True,
+                              "note": f"user_approved:{verdict.reason}"})
+                # fall through to annotate+execute for approved Tier-2 actions
+                self._annotate(action, obs)
+                if self.execute_enabled:
+                    self._execute(action, obs)
+                after = self.observe() if self.execute_enabled else obs
+                after["screenshot_b64"] = None
+                steps[-1]["verified"] = bool(
+                    after["capture_hash"] != obs["capture_hash"]
+                    or after["active_app"] != obs["active_app"])
+                continue
             if action.type == "done":
                 steps.append({"action": action.model_dump(), "verified": True, "note": action.reason})
                 return {"status": "completed", "steps": steps,

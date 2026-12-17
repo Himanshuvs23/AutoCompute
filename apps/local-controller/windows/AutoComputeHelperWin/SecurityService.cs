@@ -19,6 +19,8 @@ public static class SecurityService
     private static readonly string[] SensitiveTitleMarkers =
     {
         "sign in to your bank", "online banking", ".env", "id_rsa", "private key",
+        "checkout", "payment", "billing", "wallet",
+        "keepass", "1password", "bitwarden", "lastpass",
     };
 
     public static bool IsSensitive(string processName, string title)

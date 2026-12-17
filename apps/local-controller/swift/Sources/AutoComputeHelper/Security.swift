@@ -12,9 +12,21 @@ enum SecurityService {
     ]
     static let sensitiveTitleMarkers = [
         "sign in to your bank", "online banking", ".env", "id_rsa", "private key",
+        "checkout", "payment", "billing", "wallet",
+    ]
+
+    /// Apps that must never be screenshotted or controlled: password
+    /// managers, mail/messages/contacts/photos (private by default),
+    /// authenticators. Access is granted per-task by the user instead.
+    static let sensitiveBundleIds: Set<String> = [
+        "com.agilebits.onepassword7", "com.agilebits.onepassword8",
+        "org.keepassx.keepassxc", "com.bitwarden.desktop",
+        "com.apple.MobileSMS", "com.apple.AddressBook", "com.apple.Photos",
+        "com.apple.mail", "com.apple.keychainaccess",
     ]
 
     static func isSensitive(bundleId: String, title: String) -> Bool {
+        if sensitiveBundleIds.contains(bundleId) { return true }
         let hay = "\(bundleId) \(title)".lowercased()
         return (sensitiveMarkers + sensitiveTitleMarkers).contains { hay.contains($0) }
     }

@@ -57,6 +57,8 @@ def _append(left: list, right: list) -> list:
 class AgentState(TypedDict, total=False):
     user_id: str
     enabled_skills: list[str]
+    safety: dict
+    workspace_root: str
     task_id: str
     goal: str
     memory_context: str
@@ -369,7 +371,11 @@ async def policy_guard_node(state: AgentState) -> dict[str, Any]:
         action = ActionType(pending["action"])
     except (KeyError, ValueError):
         return {"error": f"unknown_action:{pending.get('action')}", "task_done": True, "pending_action": None}
-    decision = classify_action(action, pending.get("args") or {})
+    decision = classify_action(
+        action, pending.get("args") or {},
+        workspace_root=state.get("workspace_root") or "~/AIWorkspace",
+        safety=state.get("safety"),
+    )
     if decision.blocked:
         return {
             "pending_tier": int(decision.tier),

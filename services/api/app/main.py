@@ -156,9 +156,16 @@ async def run_task_graph(*, task_id: str, user_id: str, goal: str,
     try:
         _user_settings = get_user_settings_store().get_for_user(user_id)
         _enabled_skills = [k for k, v in (_user_settings.get("skills") or {}).items() if v]
+        _safety = _user_settings.get("safety") or {}
+        _workspace_root = (_user_settings.get("advanced") or {}).get(
+            "workspace_root") or get_settings().workspace_root
     except Exception:  # noqa: BLE001 - settings must never block a run
         _enabled_skills = []
+        _safety = {}
+        _workspace_root = get_settings().workspace_root
     initial = {
+        "safety": _safety,
+        "workspace_root": _workspace_root,
         "enabled_skills": _enabled_skills,
         "user_id": user_id,
         "task_id": task_id,
@@ -551,6 +558,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "resume": True,
         })
         return {"task_id": task_id, "resumed": ok}
+
+    @app.post("/api/tasks/{task_id}/abort")
+    async def abort_task(task_id: str, request: Request) -> dict:
+        """Stop agent activity immediately: arm takeover + reject any pending
+        approval interrupt (the run concludes as aborted)."""
+        user = require_user(request)
+        record = await task_store.get(task_id, user_id=user["user_id"])
+        if record is None:
+            raise HTTPException(status_code=404, detail="task_not_found")
+        session = manager.session(task_id, user["user_id"])
+        session.arm_takeover()
+        resumed = _resolve_resume(session, {"approved": False})
+        record.status = TaskStatus.ABORTED
+        record.control_state = ControlState.ABORTED.value
+        await task_store.save(record)
+        await cache_delete(f"tasks:list:{user['user_id']}")
+        get_audit_log().record(user_id=user["user_id"], event="task.aborted", task_id=task_id)
+        return {"task_id": task_id, "aborted": True, "resumed_interrupt": resumed}
 
     @app.post("/api/tasks/{task_id}/takeover")
     async def takeover(task_id: str, request: Request) -> dict:
