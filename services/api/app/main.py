@@ -36,9 +36,11 @@ from app.audit import get_audit_log
 from app.config import Settings, get_settings
 from app.db import get_task_store, get_user_store
 from app.db.key_store import PROVIDER_BASE_URLS, get_key_store
+from app.db.settings_store import default_settings, get_user_settings_store
 from app.memory import get_memory_store
 from app.security import auth as auth_mod
-from app.security.policy import detect_injection
+from app.security.policy import detect_injection, is_safe_url
+from app.security.providers import list_providers
 from app.security.ratelimit import get_rate_limiter
 from app.tasks import TaskRecord, TaskStatus
 from app.ws.dispatcher import make_dispatcher, make_observe_fn
@@ -86,6 +88,19 @@ class ApiKeyUpsert(BaseModel):
     planner_model: str | None = None
     vision_model: str | None = None
     verifier_model: str | None = None
+    base_url: str | None = None
+
+
+class SettingsUpdate(BaseModel):
+    settings: dict
+
+
+class McpTestRequest(BaseModel):
+    name: str = "server"
+    transport: str = "http"  # http | sse | stdio
+    command: str | None = None
+    url: str | None = None
+    enabled: bool = True
 
 
 class VoiceRequest(BaseModel):
@@ -122,7 +137,13 @@ async def run_task_graph(*, task_id: str, user_id: str, goal: str,
     graph = await build_graph_async()
     config = thread_config(task_id, dispatcher=make_dispatcher(session, user_id=user_id),
                            observe_fn=make_observe_fn(session))
+    try:
+        _user_settings = get_user_settings_store().get_for_user(user_id)
+        _enabled_skills = [k for k, v in (_user_settings.get("skills") or {}).items() if v]
+    except Exception:  # noqa: BLE001 - settings must never block a run
+        _enabled_skills = []
     initial = {
+        "enabled_skills": _enabled_skills,
         "user_id": user_id,
         "task_id": task_id,
         "goal": goal,
@@ -299,7 +320,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cfg = get_key_store().upsert(
             user["user_id"], provider=body.provider, api_key=body.api_key.strip(),
             planner_model=body.planner_model, vision_model=body.vision_model,
-            verifier_model=body.verifier_model)
+            verifier_model=body.verifier_model, base_url=body.base_url)
         get_audit_log().record(user_id=user["user_id"], event="byok.key_saved",
                                detail=f"provider={body.provider} last4={cfg.key_last4}")
         return cfg.masked()
@@ -332,6 +353,52 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return {"ok": False, "status": resp.status_code, "models_sample": []}
         except Exception as exc:  # noqa: BLE001 - generic error, never the key
             return {"ok": False, "status": 0, "error": type(exc).__name__, "models_sample": []}
+
+
+    @app.get("/api/providers")
+    async def providers(request: Request) -> dict:
+        require_user(request)
+        return {"providers": list_providers()}
+
+    @app.get("/api/settings")
+    async def get_settings_ep(request: Request) -> dict:
+        user = require_user(request)
+        payload = default_settings()
+        payload["settings"] = get_user_settings_store().get_for_user(user["user_id"])
+        return payload
+
+    @app.put("/api/settings")
+    async def update_settings_ep(body: SettingsUpdate, request: Request) -> dict:
+        user = require_user(request)
+        updated = get_user_settings_store().update_for_user(user["user_id"], body.settings)
+        get_audit_log().record(user_id=user["user_id"], event="settings.updated",
+                               detail=",".join(sorted((body.settings or {}).keys())))
+        payload = default_settings()
+        payload["settings"] = updated
+        return payload
+
+    @app.post("/api/settings/mcp/test")
+    async def test_mcp(body: McpTestRequest, request: Request) -> dict:
+        require_user(request)
+        if body.transport in {"http", "sse"}:
+            if not body.url:
+                return {"ok": False, "error": "url_required"}
+            ok_url, why = is_safe_url(body.url)
+            if not ok_url:
+                return {"ok": False, "error": f"url_blocked:{why}"}
+            try:
+                async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+                    resp = await client.get(body.url)
+                return {"ok": True, "status": resp.status_code}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": type(exc).__name__}
+        if body.transport == "stdio":
+            import shutil
+
+            exe = (body.command or "").split()[0] if body.command and body.command.strip() else ""
+            found = shutil.which(exe) if exe and chr(47) not in exe and chr(92) not in exe else None
+            return {"ok": bool(found), "error": None if found else "command_not_found_on_serverPATH_daemon_will_resolve_locally"}
+        return {"ok": False, "error": "unsupported_transport"}
 
     # -- tasks ------------------------------------------------------------------
     @app.post("/api/tasks", status_code=201)

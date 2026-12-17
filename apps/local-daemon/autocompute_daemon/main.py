@@ -50,7 +50,11 @@ class Daemon:
             fight_threshold_px=self.config.cursor_fight_threshold_px,
             plane_height_px=self.config.takeover_plane_height_px,
         )
-        self.hold_detector = HoldToTalkDetector()
+        self.hold_detector = HoldToTalkDetector(min_hold_ms=self.config.voice_min_hold_ms)
+        self._loop = None
+        self._confirm_task = None
+        self._partial_task = None
+        self._partials_failed = False
         self.recorder = AudioRecorder(ParakeetTranscriber())
         self.executor = DaemonExecutor(self.adapter, config=self.config, monitor=self.monitor,
                                        on_cursor=self._emit_cursor_event)
@@ -85,12 +89,64 @@ class Daemon:
         })
 
     def _on_talk_key(self, ctrl: bool, space_down: bool) -> None:
+        # Called from the CGEventTap thread: hop onto the asyncio loop.
+        if self._loop is not None:
+            asyncio.run_coroutine_threadsafe(
+                self._talk_transition(ctrl, space_down), self._loop)
+        else:
+            asyncio.create_task(self._talk_transition(ctrl, space_down))
+
+    async def _talk_transition(self, ctrl: bool, space_down: bool) -> None:
         transition = self.hold_detector.feed(ctrl=ctrl, space_down=space_down)
-        if transition == "start":
+        if transition == "candidate":
+            # Buffer audio from the press so the 300 ms confirm costs nothing.
             self.recorder.start()
-            self._emit_stdout_event({"type": "voice_state", "recording": True})
+            self._partials_failed = False
+            self._emit_stdout_event({"type": "voice_state", "recording": False, "pending": True})
+            if self._confirm_task is not None:
+                self._confirm_task.cancel()
+            self._confirm_task = asyncio.create_task(self._confirm_after_delay())
+        elif transition == "start":
+            self._begin_active_dictation()
         elif transition == "stop":
-            self._finish_dictation()
+            await self._stop_dictation()
+        elif transition == "ignore":
+            if self._confirm_task is not None:
+                self._confirm_task.cancel()
+                self._confirm_task = None
+            self.recorder.discard()
+            self._emit_stdout_event({"type": "voice_state", "recording": False, "pending": False})
+
+    async def _confirm_after_delay(self) -> None:
+        await asyncio.sleep(self.config.voice_min_hold_ms / 1000.0)
+        if self.hold_detector.confirm() == "start":
+            self._begin_active_dictation()
+
+    def _begin_active_dictation(self) -> None:
+        self._emit_stdout_event({"type": "voice_state", "recording": True, "pending": False})
+        if self._partial_task is None or self._partial_task.done():
+            self._partial_task = asyncio.create_task(self._partial_loop())
+
+    async def _partial_loop(self) -> None:
+        """Stream partial transcripts (~every 1.5 s) for live UI paste."""
+        while self.recorder.recording and self.hold_detector.active:
+            await asyncio.sleep(1.5)
+            if self._partials_failed:
+                return
+            try:
+                text = self.recorder.transcribe_snapshot()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("partial transcription unavailable: %s", exc)
+                self._partials_failed = True
+                return
+            if text:
+                self._emit_stdout_event({"type": "voice_partial", "transcript": text})
+
+    async def _stop_dictation(self) -> None:
+        if self._partial_task is not None:
+            self._partial_task.cancel()
+            self._partial_task = None
+        self._finish_dictation()
 
     def _finish_dictation(self) -> None:
         self._emit_stdout_event({"type": "voice_state", "recording": False})
@@ -148,6 +204,7 @@ class Daemon:
         url = self.config.cloud_ws_url
         qs = f"token={self.token}&device_id={self.config.device_id}"
         full_url = f"{url}{'&' if '?' in url else '?'}{qs}"
+        self._loop = asyncio.get_running_loop()
         self._send = asyncio.Queue()
         install_hook = getattr(self.adapter, "install_hook", None)
         if install_hook is not None:

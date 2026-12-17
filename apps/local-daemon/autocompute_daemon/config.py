@@ -17,6 +17,11 @@ class DaemonConfig:
     cursor_fight_threshold_px: float = 25.0
     # Takeover Plane: top strip of the screen reserved for hover-takeover.
     takeover_plane_height_px: int = 8
+    # Ignore Ctrl+Space taps shorter than this (ms) — accidental presses
+    # never start dictation; audio buffered meanwhile is discarded.
+    voice_min_hold_ms: float = field(
+        default_factory=lambda: float(os.environ.get("AUTOCOMPUTE_VOICE_MIN_HOLD_MS", "300"))
+    )
 
     def workspace(self) -> Path:
         root = self.workspace_root.resolve()

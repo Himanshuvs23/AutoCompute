@@ -18,14 +18,7 @@ from app.security.vault import decrypt_secret, encrypt_secret, mask_key
 
 log = logging.getLogger("autocompute.keystore")
 
-PROVIDER_BASE_URLS = {
-    "openai": "https://api.openai.com/v1",
-    "openrouter": "https://openrouter.ai/api/v1",
-    "anthropic": "https://api.anthropic.com/v1",
-    "groq": "https://api.groq.com/openai/v1",
-    "ollama": "http://localhost:11434/v1",
-    "deepseek": "https://api.deepseek.com/v1",
-}
+from app.security.providers import PROVIDER_BASE_URLS
 
 
 @dataclass
@@ -36,9 +29,12 @@ class UserKeyConfig:
     planner_model: str | None = None
     vision_model: str | None = None
     verifier_model: str | None = None
+    base_url_override: str | None = None
 
     @property
     def base_url(self) -> str:
+        if self.base_url_override:
+            return self.base_url_override
         return PROVIDER_BASE_URLS.get(self.provider, PROVIDER_BASE_URLS["openrouter"])
 
     def masked(self) -> dict:
@@ -58,7 +54,7 @@ class InMemoryKeyStore:
 
     def upsert(self, user_id: str, *, provider: str, api_key: str,
                planner_model: str | None = None, vision_model: str | None = None,
-               verifier_model: str | None = None) -> UserKeyConfig:
+               verifier_model: str | None = None, base_url: str | None = None) -> UserKeyConfig:
         self._rows[user_id] = {
             "provider": provider,
             "encrypted_key": encrypt_secret(api_key),
@@ -66,6 +62,7 @@ class InMemoryKeyStore:
             "planner_model": planner_model,
             "vision_model": vision_model,
             "verifier_model": verifier_model,
+            "base_url": base_url,
         }
         return self.get_for_user(user_id)  # type: ignore[return-value]
 
@@ -77,6 +74,7 @@ class InMemoryKeyStore:
             provider=row["provider"], api_key=decrypt_secret(row["encrypted_key"]),
             key_last4=row["key_last4"], planner_model=row["planner_model"],
             vision_model=row["vision_model"], verifier_model=row["verifier_model"],
+            base_url_override=row.get("base_url"),
         )
 
     def delete(self, user_id: str) -> bool:
@@ -89,7 +87,7 @@ class PostgresKeyStore:
 
     def upsert(self, user_id: str, *, provider: str, api_key: str,
                planner_model: str | None = None, vision_model: str | None = None,
-               verifier_model: str | None = None) -> UserKeyConfig:
+               verifier_model: str | None = None, base_url: str | None = None) -> UserKeyConfig:
         with Session(self._engine) as s:
             row = s.get(ApiKeyRow, user_id)
             if row is None:
@@ -101,6 +99,7 @@ class PostgresKeyStore:
             row.planner_model = planner_model
             row.vision_model = vision_model
             row.verifier_model = verifier_model
+            row.base_url = base_url
             s.commit()
         return self.get_for_user(user_id)  # type: ignore[return-value]
 
@@ -113,6 +112,7 @@ class PostgresKeyStore:
                 provider=row.provider, api_key=decrypt_secret(row.encrypted_key),
                 key_last4=row.key_last4, planner_model=row.planner_model,
                 vision_model=row.vision_model, verifier_model=row.verifier_model,
+                base_url_override=row.base_url,
             )
 
     def delete(self, user_id: str) -> bool:

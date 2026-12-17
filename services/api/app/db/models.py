@@ -78,6 +78,14 @@ class AuditEntryRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
 
 
+class UserSettingsRow(Base):
+    __tablename__ = "user_settings"
+
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    settings: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
 class ApiKeyRow(Base):
     """BYOK vault row: the provider key is stored AES-GCM encrypted only."""
 
@@ -90,4 +98,5 @@ class ApiKeyRow(Base):
     planner_model: Mapped[str | None] = mapped_column(String(256), nullable=True)
     vision_model: Mapped[str | None] = mapped_column(String(256), nullable=True)
     verifier_model: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    base_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)

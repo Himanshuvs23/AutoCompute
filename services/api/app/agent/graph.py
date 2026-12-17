@@ -56,6 +56,7 @@ def _append(left: list, right: list) -> list:
 
 class AgentState(TypedDict, total=False):
     user_id: str
+    enabled_skills: list[str]
     task_id: str
     goal: str
     memory_context: str
@@ -83,11 +84,14 @@ class AgentState(TypedDict, total=False):
 # ---------------------------------------------------------------------------
 # Planner heuristics (LLM planner overrides when a key is configured)
 # ---------------------------------------------------------------------------
-def heuristic_milestones(goal: str) -> list[str]:
+def heuristic_milestones(goal: str, enabled_skills: list[str] | None = None) -> list[str]:
     g = (goal or "").lower()
+    skills_off = enabled_skills is not None and len(enabled_skills) > 0
+    def _on(skill: str) -> bool:
+        return not skills_off or skill in enabled_skills
     if "career" in g or "job" in g or "opening" in g:
         ms = ["Open career pages", "Extract openings"]
-        if "excel" in g or "sheet" in g or "spreadsheet" in g:
+        if ("excel" in g or "sheet" in g or "spreadsheet" in g) and _on("excel-builder"):
             ms += ["Build Excel workbook", "Verify and open workbook"]
         else:
             ms += ["Summarise findings"]
@@ -98,7 +102,7 @@ def heuristic_milestones(goal: str) -> list[str]:
         return ["Compute result"]
     if "create" in g and "file" in g:
         return ["Create file", "Verify file"]
-    if "search" in g or "find" in g or "look up" in g or "latest" in g:
+    if ("search" in g or "find" in g or "look up" in g or "latest" in g) and _on("web-search"):
         return ["Search the web", "Summarise results"]
     if "excel" in g or "sheet" in g or "spreadsheet" in g:
         return ["Build spreadsheet", "Verify spreadsheet"]
@@ -220,7 +224,7 @@ async def planner_node(state: AgentState) -> dict[str, Any]:
     if state.get("milestones"):
         return {}
     goal = state.get("goal", "")
-    milestones = heuristic_milestones(goal)
+    milestones = heuristic_milestones(goal, state.get("enabled_skills"))
     # LLM planner (production): ask for milestones, fall back silently.
     if llm_mod.llm_available(state.get("user_id")):
         try:

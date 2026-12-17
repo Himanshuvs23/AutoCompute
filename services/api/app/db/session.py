@@ -21,9 +21,17 @@ def make_sync_engine(database_url: str):
 
 
 def init_db_sync(database_url: str) -> None:
-    """Create all application tables if they do not exist (idempotent)."""
+    """Create all application tables if they do not exist (idempotent).
+
+    Also applies additive column migrations (IF NOT EXISTS) so existing
+    Neon deployments pick up new columns without a migration framework.
+    """
+    from sqlalchemy import text
+
     engine = make_sync_engine(database_url)
     try:
         Base.metadata.create_all(engine)
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS base_url TEXT"))
     finally:
         engine.dispose()

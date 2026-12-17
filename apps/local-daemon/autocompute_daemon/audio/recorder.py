@@ -48,6 +48,36 @@ class AudioRecorder:
             self.demo_mode = True
         return True
 
+    def discard(self) -> None:
+        """Abandon the buffered audio (tap shorter than min-hold)."""
+        self.recording = False
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            except Exception as exc:  # noqa: BLE001
+                log.debug("stream close on discard failed: %s", exc)
+            self._stream = None
+        with self._lock:
+            self._chunks = []
+
+    def transcribe_snapshot(self) -> str:
+        """Transcribe what has been recorded so far (for live partials)."""
+        with self._lock:
+            chunks = list(self._chunks)
+        if not chunks:
+            return ""
+        return self.transcriber.transcribe_pcm(self._concat(chunks), 16_000)
+
+    @staticmethod
+    def _concat(chunks):
+        try:
+            import numpy as np  # type: ignore
+
+            return np.concatenate([np.asarray(c) for c in chunks])
+        except Exception:  # noqa: BLE001 - numpy is an optional extra
+            return [float(sample) for chunk in chunks for sample in chunk]
+
     def stop(self) -> str:
         if not self.recording:
             return ""
@@ -63,10 +93,4 @@ class AudioRecorder:
             chunks = list(self._chunks)
         if not chunks:
             return ""
-        try:
-            import numpy as np  # type: ignore
-
-            pcm = np.concatenate([np.asarray(c) for c in chunks])
-        except Exception:  # noqa: BLE001 - numpy is an optional extra
-            pcm = [float(sample) for chunk in chunks for sample in chunk]
-        return self.transcriber.transcribe_pcm(pcm, 16_000)
+        return self.transcriber.transcribe_pcm(self._concat(chunks), 16_000)
