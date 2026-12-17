@@ -30,6 +30,8 @@ def default_helper_path() -> str:
     for candidate in (
         repo_root / "apps/local-controller/swift/.build/debug/AutoComputeHelper",
         repo_root / "apps/local-controller/swift/.build/release/AutoComputeHelper",
+        repo_root / "apps/local-controller/windows/out/win-x64/AutoComputeHelperWin.exe",
+        repo_root / "apps/local-controller/windows/out/win-arm64/AutoComputeHelperWin.exe",
     ):
         if candidate.exists():
             return str(candidate)
@@ -56,7 +58,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("ping")
     sub.add_parser("permissions")
     capture_cmd = sub.add_parser("capture-demo")
-    capture_cmd.add_argument("--out", default="/tmp/autocompute-capture.jpg")
+    capture_cmd.add_argument("--out", default=None,
+                               help="optional explicit save path (default: ephemeral, nothing is written)")
     run_cmd = sub.add_parser("run")
     run_cmd.add_argument("--goal", required=True)
     run_cmd.add_argument("--max-steps", type=int, default=25)
@@ -76,10 +79,13 @@ def main(argv: list[str] | None = None) -> int:
                     print(json.dumps({"blocked_sensitive_app": True, "active_app": result.get("active_app")}, indent=2))
                     return 2
                 raw = base64.b64decode(result.get("screenshot_b64") or "")
-                Path(args.out).write_bytes(raw)
+                saved = None
+                if args.out:
+                    Path(args.out).write_bytes(raw)
+                    saved = args.out
                 ax = client.ax_tree()
                 print(json.dumps({
-                    "saved": args.out, "bytes": len(raw),
+                    "saved": saved, "bytes": len(raw), "ephemeral": saved is None,
                     "active_app": result.get("active_app"),
                     "window_title": result.get("window_title"),
                     "ax_nodes": len(ax.get("nodes") or []),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import queue
 import sys
 import textwrap
@@ -99,3 +100,36 @@ def test_loop_annotates_before_click_and_completes(tmp_path: Path):
     assert outcome["steps"][0]["verified"] is True
     # annotation must be requested before the click executes
     assert calls.index("annotate") < calls.index("mouse_click")
+
+
+def test_loop_screenshots_are_ephemeral():
+    """Frames are seen by the decider but never retained in step records."""
+    seen: dict = {}
+
+    class RecordingDecider:
+        def decide(self, observation, goal, history):
+            seen["during"] = observation.get("screenshot_b64")
+            if not history:
+                return GuiAction(type="click", x=100, y=100, label="Clicking")
+            return GuiAction(type="done", reason="done")
+
+    class FakeClient:
+        def __init__(self) -> None:
+            self.events: queue.Queue = queue.Queue()
+            self.n = 0
+
+        def request(self, cmd, args=None, timeout=30):
+            if cmd == "capture":
+                self.n += 1
+                return {"screenshot_b64": f"EPHEMERAL-FRAME-{self.n}", "display_width_pt": 1000,
+                        "display_height_pt": 800, "active_app": "Fake",
+                        "window_title": f"W{self.n}", "blocked_sensitive_app": False}
+            if cmd == "ax_tree":
+                return {"nodes": [], "name": "Fake"}
+            return {"ok": True}
+
+    outcome = GuiLoop(FakeClient(), RecordingDecider(), max_steps=5).run("click something")
+    assert outcome["status"] == "completed"
+    assert seen["during"] and "EPHEMERAL-FRAME" in seen["during"]  # decider saw it live
+    serialized = json.dumps(outcome)
+    assert "EPHEMERAL-FRAME" not in serialized  # …but nothing retained it

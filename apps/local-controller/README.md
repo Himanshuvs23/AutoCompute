@@ -14,6 +14,7 @@ local-controller/
 │       ├── Annotate.swift      On-screen highlight overlay
 │       ├── Security.swift      Sensitive-app detection, Keychain, Touch ID
 │       └── Permissions.swift   TCC status + prompts
+├── windows/                  AutoComputeHelperWin (.NET 8, Win11 x64/ARM64)
 └── python/
     └── autocompute_controller/
         ├── client.py           Swift helper IPC client
@@ -37,7 +38,9 @@ swift build --package-path apps/local-controller/swift
 .venv/bin/pip install -e ./packages/protocol/python -e "./apps/local-controller/python[dev]"
 .venv/bin/python -m autocompute_controller.main ping
 .venv/bin/python -m autocompute_controller.main permissions
-.venv/bin/python -m autocompute_controller.main capture-demo --out /tmp/shot.jpg
+.venv/bin/python -m autocompute_controller.main capture-demo  # ephemeral frame, nothing written
+# Windows helper (built on Windows / CI):
+#   dotnet publish apps/local-controller/windows/AutoComputeHelperWin -c Release -r win-x64 -o out/win-x64
 .venv/bin/python -m autocompute_controller.main run --goal "open Notes and type: hello" --decider heuristic
 AUTOCOMPUTE_BYOK_API_KEY=sk-... .venv/bin/python -m autocompute_controller.main run --goal "..." --decider model
 ```

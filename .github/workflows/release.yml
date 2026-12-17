@@ -1,12 +1,14 @@
-# Release: build (and optionally sign/notarize) the macOS desktop app.
+# Release: build desktop installers for every supported platform.
 #
-# Trigger: push a semver tag, e.g. `git tag v0.2.0 && git push origin v0.2.0`
+# Assets produced per tag:
+#   AutoCompute-<ver>-macos-arm64.dmg (+ .zip)         macOS 15+, Apple Silicon
+#   AutoCompute-<ver>-windows-x64.exe                  Windows 11+, x64
+#   AutoCompute-<ver>-windows-arm64.exe                Windows 11+, ARM64
 #
-# Signing/notarization activate only when these secrets are configured:
-#   CSC_LINK, CSC_KEY_PASSWORD       (Developer ID application certificate)
-#   APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID  (notarization)
-# Without them the workflow still produces an unsigned DMG artifact.
-name: Release (macOS)
+# Signing/notarization activate only when the corresponding secrets are
+# configured (CSC_LINK/CSC_KEY_PASSWORD, APPLE_ID/...). Without them the
+# workflow still produces unsigned installers.
+name: Release (desktop)
 
 on:
   push:
@@ -14,10 +16,25 @@ on:
       - "v*.*.*"
 
 jobs:
-  build-mac:
-    runs-on: macos-latest
-    # Skip the real Electron binary download cost only for typecheck jobs;
-    # packaging needs the binary, so this workflow downloads it normally.
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            label: macos-arm64
+            helper: swift
+            builder_args: "--mac --arm64"
+          - os: windows-latest
+            label: windows-x64
+            helper: dotnet-win-x64
+            builder_args: "--win --x64"
+          - os: windows-11-arm
+            label: windows-arm64
+            helper: dotnet-win-arm64
+            builder_args: "--win --arm64"
     env:
       CSC_LINK: ${{ secrets.CSC_LINK }}
       CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
@@ -40,21 +57,32 @@ jobs:
           npm ci --prefix apps/desktop-ui
           npm run build --prefix apps/desktop-ui
 
-      - name: Install daemon (macOS extras) for sidecar packaging check
+      - name: Build native helper (macOS / Swift, arm64)
+        if: matrix.helper == 'swift'
+        run: swift build --package-path apps/local-controller/swift -c release
+
+      - name: Build native helper (Windows / .NET, x64)
+        if: matrix.helper == 'dotnet-win-x64'
+        run: dotnet publish apps/local-controller/windows/AutoComputeHelperWin -c Release -r win-x64 --self-contained false -o apps/local-controller/windows/out/win-x64
+
+      - name: Build native helper (Windows / .NET, arm64)
+        if: matrix.helper == 'dotnet-win-arm64'
+        run: dotnet publish apps/local-controller/windows/AutoComputeHelperWin -c Release -r win-arm64 --self-contained false -o apps/local-controller/windows/out/win-arm64
+
+      - name: Install Python controller deps (packaging smoke check)
         run: |
-          python -m venv .venv
-          .venv/bin/pip install -e ./packages/protocol/python -e "./apps/local-daemon[macos]"
-          .venv/bin/python -m autocompute_daemon.main --demo
+          python -m venv .venv-ci
+          .venv-ci/bin/pip install -e ./packages/protocol/python -e ./apps/local-controller/python || .venv-ci/Scripts/pip install -e ./packages/protocol/python -e ./apps/local-controller/python
 
       - name: Install Electron app deps
         run: npm install --prefix apps/desktop-electron
 
-      - name: Package with electron-builder
-        run: npm run dist --prefix apps/desktop-electron
+      - name: Package installer (electron-builder)
+        run: npx electron-builder ${{ matrix.builder_args }}
         working-directory: apps/desktop-electron
 
-      - name: Notarize (only when Apple credentials are configured)
-        if: ${{ secrets.APPLE_ID != '' }}
+      - name: Notarize (macOS only, only when Apple credentials exist)
+        if: ${{ matrix.label == 'macos-arm64' && secrets.APPLE_ID != '' }}
         run: |
           xcrun notarytool submit apps/desktop-electron/release/*.dmg \
             --apple-id "${{ secrets.APPLE_ID }}" \
@@ -64,8 +92,9 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: autocompute-macos-${{ github.ref_name }}
+          name: autocompute-${{ github.ref_name }}-${{ matrix.label }}
           path: |
             apps/desktop-electron/release/*.dmg
             apps/desktop-electron/release/*.zip
+            apps/desktop-electron/release/*.exe
           if-no-files-found: error

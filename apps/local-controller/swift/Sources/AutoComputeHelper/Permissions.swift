@@ -37,7 +37,7 @@ enum PermissionService {
 
     static func requestAll() {
         _ = CGRequestScreenCaptureAccess()
-        let promptKey = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        let promptKey = "AXTrustedCheckOptionPrompt"  // kAXTrustedCheckOptionPrompt value
         _ = AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary)
         AVCaptureDevice.requestAccess(for: .audio) { _ in }
         SFSpeechRecognizer.requestAuthorization { _ in }

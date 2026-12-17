@@ -65,3 +65,13 @@ packages/protocol/v2/   Swift↔Python IPC schema (single source of truth)
 evals/gui/              GUI loop evals (mocked display + live opt-in)
 docs/                   architecture, security, benchmark, audits
 ```
+
+
+## Ephemeral frames (no screenshot storage)
+
+Screenshots are **never stored** — not on disk, not in the DB, not in sync
+payloads. A frame lives only in memory for one step's decision
+(helper → controller → model over TLS), then its bytes are dropped; only a
+change-detection hash and textual step metadata persist. Debug capture to
+a file requires an explicit `--out` in the controller CLI. See
+`docs/platforms.md` for the full storage policy and platform matrix.

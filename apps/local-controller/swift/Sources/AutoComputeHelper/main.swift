@@ -87,7 +87,9 @@ final class HelperController: @unchecked Sendable {
 
         switch cmd {
         case "ping":
-            respond(id: id, ok: true, result: ["pong": true, "version": HELPER_VERSION])
+            respond(id: id, ok: true, result: ["pong": true, "version": HELPER_VERSION,
+                                            "platform": "darwin", "min_os": "macOS 15+",
+                                            "arch": "arm64"])
         case "permissions":
             respond(id: id, ok: true, result: PermissionService.statuses())
         case "request_permissions":
@@ -180,14 +182,13 @@ final class HelperController: @unchecked Sendable {
     }
 }
 
-private let tapCallback: CGEventTapCallBack = { _, type, event, refcon in
-    guard let refcon else { return Unmanaged.passUnretained(event) }
-    let controller = Unmanaged<HelperController>.fromOpaque(refcon).takeUnretainedValue()
-    controller.handleTap(type: type, event: event)
-    return Unmanaged.passUnretained(event)
-}
-
 func installTakeoverTap() {
+    let tapCallback: CGEventTapCallBack = { _, type, event, refcon in
+        guard let refcon else { return Unmanaged.passUnretained(event) }
+        let controller = Unmanaged<HelperController>.fromOpaque(refcon).takeUnretainedValue()
+        controller.handleTap(type: type, event: event)
+        return Unmanaged.passUnretained(event)
+    }
     var mask: CGEventMask = 0
     for t in [CGEventType.mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .keyDown, .scrollWheel] {
         mask |= CGEventMask(UInt64(1) << UInt64(t.rawValue))

@@ -22,9 +22,40 @@
     "productName": "AutoCompute",
     "mac": {
       "category": "public.app-category.productivity",
-      "target": ["dmg", "zip"],
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
       "hardenedRuntime": true
     },
-    "files": ["dist/**", "src/takeover-plane.html", "src/cursor.html", "src/voice-pill.html", "package.json"]
+    "files": [
+      "dist/**",
+      "src/takeover-plane.html",
+      "src/cursor.html",
+      "src/voice-pill.html",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.productivity"
+    }
   }
 }

@@ -121,6 +121,10 @@ class GuiLoop:
                 return {"status": "failed", "steps": steps,
                         "summary": "Sensitive app on screen — refusing to observe or act."}
             action = self.decider.decide(obs, goal, steps)
+            # EPHEMERAL FRAMES: screenshots live only in memory for this
+            # step's decision. Drop the bytes now — nothing at any layer
+            # (loop records, disk, DB, sync) may retain screenshot data.
+            obs["screenshot_b64"] = None
             verdict = check_action(action.type, action.model_dump(),
                                    capture_blocked=obs["blocked_sensitive_app"])
             if not verdict.allowed:
@@ -144,6 +148,7 @@ class GuiLoop:
             if self.execute_enabled:
                 self._execute(action, obs)
             after = self.observe() if self.execute_enabled else obs
+            after["screenshot_b64"] = None  # ephemeral: hash kept, pixels dropped
             verified = (
                 after["capture_hash"] != obs["capture_hash"]
                 or after["active_app"] != obs["active_app"]
