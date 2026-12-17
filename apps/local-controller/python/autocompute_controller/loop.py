@@ -9,6 +9,7 @@ the Swift IPC contract.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import time
 
@@ -24,7 +25,7 @@ def _hash(value: str | None) -> str:
 
 class GuiLoop:
     def __init__(self, client, decider, *, max_steps: int = 25, annotate: bool = True,
-                 execute: bool = True, confirmer=None) -> None:  # noqa: ANN001
+                 execute: bool = True, confirmer=None, max_seconds: float = 300.0) -> None:
         self.client = client
         self.decider = decider
         self.max_steps = max_steps
@@ -33,6 +34,7 @@ class GuiLoop:
         # Optional callable(action, verdict) -> bool for Tier-2 steps.
         # None means deny-by-default: consequential steps never auto-run.
         self.confirmer = confirmer
+        self.max_seconds = max_seconds
 
     # -- observation ---------------------------------------------------------
     def observe(self) -> dict:
@@ -118,7 +120,12 @@ class GuiLoop:
     # -- main loop ---------------------------------------------------------------
     def run(self, goal: str) -> dict:
         steps: list[dict] = []
+        started_at = time.monotonic()
+        seen_actions: dict[str, int] = {}
         for _ in range(self.max_steps):
+            if time.monotonic() - started_at > self.max_seconds:
+                return {"status": "failed", "steps": steps,
+                        "summary": f"Execution budget exceeded ({self.max_seconds:.0f}s)."}
             if self._takeover_pending():
                 return {"status": "paused_human_takeover", "steps": steps,
                         "summary": "Human took control; loop paused before acting."}
@@ -135,6 +142,13 @@ class GuiLoop:
                 return {"status": "failed", "steps": steps,
                         "summary": "Sensitive app on screen — refusing to observe or act."}
             action = self.decider.decide(obs, goal, steps)
+            _action_key = hashlib.sha256(
+                json.dumps(action.model_dump(), sort_keys=True, default=str).encode()
+            ).hexdigest()[:12]
+            seen_actions[_action_key] = seen_actions.get(_action_key, 0) + 1
+            if seen_actions[_action_key] >= 3 and action.type not in {"done", "fail", "wait"}:
+                return {"status": "failed", "steps": steps,
+                        "summary": "Repeated-action circuit breaker: agent is stuck in a loop."}
             # EPHEMERAL FRAMES: screenshots live only in memory for this
             # step's decision. Drop the bytes now — nothing at any layer
             # (loop records, disk, DB, sync) may retain screenshot data.

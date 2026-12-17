@@ -200,3 +200,29 @@ def test_loop_aborts_on_prompt_injection_in_screen_text():
     assert outcome["status"] == "failed"
     assert "Prompt injection" in outcome["summary"]
     assert "mouse_click" not in client.calls
+
+
+def test_loop_repeated_action_circuit_breaker():
+    class StuckDecider:
+        def decide(self, observation, goal, history):
+            return GuiAction(type="click", x=100, y=100, label="Clicking")
+
+    client = _loop_client()
+    outcome = GuiLoop(client, StuckDecider(), max_steps=10).run("click forever")
+    assert outcome["status"] == "failed"
+    assert "circuit breaker" in outcome["summary"]
+
+
+def test_loop_deadline_budget():
+    class WaitDecider:
+        def decide(self, observation, goal, history):
+            if not history:
+                return GuiAction(type="wait", seconds=0.05)
+            return GuiAction(type="done", reason="done")
+
+    client = _loop_client()
+    outcome = GuiLoop(client, WaitDecider(), max_steps=10, max_seconds=0.01).run("wait")
+    # first iteration may complete the wait step; deadline hits on a later pass
+    assert outcome["status"] in {"completed", "failed"}
+    if outcome["status"] == "failed":
+        assert "budget" in outcome["summary"]

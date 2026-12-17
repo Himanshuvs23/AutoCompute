@@ -43,6 +43,15 @@ from app.db.memory_entries import NAMESPACES, get_memory_entries_store
 from app.db.settings_store import default_settings, get_user_settings_store
 from app.memory import build_planner_context
 from app.security import auth as auth_mod
+from app.security.control_plane.approvals import approval_manager
+from app.security.control_plane.audit import POLICY_VERSION, audit_logger
+from app.security.control_plane.autonomy import AutonomyMode
+from app.security.control_plane.capabilities import capability_manager
+from app.security.control_plane.gateway import gateway as tool_gateway
+from app.security.control_plane.killswitch import kill_switch
+from app.security.control_plane.mcp import mcp_manager
+from app.security.control_plane.registry import AGENT_ROLES, list_tool_policies
+from app.security.control_plane.schema import AgentContext, SessionContext, UserContext
 from app.security.policy import detect_injection, is_safe_url
 from app.security.providers import list_providers
 from app.security.ratelimit import classify_rate_limit, make_category_limiters
@@ -116,6 +125,45 @@ class MemoryEntryUpdate(BaseModel):
     value: str | None = None
     confidence: float | None = None
     confirmed: bool | None = None
+
+
+class CapabilityIssue(BaseModel):
+    tool_name: str = Field(min_length=1)
+    resource_scope: str = "*"
+    max_executions: int = 10
+    ttl_minutes: float = 15
+    description: str = ""
+    session_id: str = "api"
+
+
+class AuthorizeRequest(BaseModel):
+    agent_role: str = "executor"
+    tool_name: str = Field(min_length=1)
+    arguments: dict = {}
+    capability_token: str | None = None
+    approval_token: str | None = None
+    session_id: str = "api"
+    task_id: str = ""
+    resource_scope: str = ""
+    destination: str = ""
+    autonomy_mode: str = "supervised"
+
+
+class KillSwitchRequest(BaseModel):
+    reason: str = "user emergency stop"
+
+
+class McpRegisterRequest(BaseModel):
+    name: str = Field(min_length=1)
+    publisher: str = Field(min_length=1)
+    source: str = Field(min_length=1)
+    transport: str = "http"
+    endpoint: str = ""
+    tools: list[dict] = []
+
+
+class McpConsentRequest(BaseModel):
+    tool_names: list[str] | None = None
 
 
 class VoiceRequest(BaseModel):
@@ -339,6 +387,180 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/me")
     async def me(request: Request) -> dict:
         return require_user(request)
+
+
+    # -- AI Agent Control Plane --------------------------------------------------
+    @app.get("/control-plane/status")
+    async def cp_status(request: Request) -> dict:
+        user = require_user(request)
+        ks = kill_switch.status()
+        return {
+            "policy_version": POLICY_VERSION,
+            "kill_switch": {"active": ks.active, "reason": ks.reason, "scope": ks.scope,
+                            "tripped_at": ks.tripped_at},
+            "pending_approvals": len(approval_manager.pending_for_user(user["user_id"])),
+            "active_capabilities": len([
+                c for c in capability_manager.list_for_user(user["user_id"]) if not c.revoked
+            ]),
+            "audit_chain_valid": audit_logger.verify_chain(),
+            "audit_events": len(audit_logger),
+        }
+
+    @app.post("/control-plane/kill-switch")
+    async def cp_trip(request: Request, body: KillSwitchRequest) -> dict:
+        user = require_user(request)
+        state = kill_switch.trip(actor_id=user["user_id"], reason=body.reason)
+        audit_logger.record(user_id=user["user_id"], session_id="control-plane",
+                            agent_id="system", tool_id="control_plane.kill_switch",
+                            operation="trip", decision="blocked_by_global_policy",
+                            failure_reason=body.reason)  # type: ignore[arg-type]
+        return {"active": state.active, "reason": state.reason, "scope": state.scope}
+
+    @app.post("/control-plane/kill-switch/reset")
+    async def cp_reset(request: Request) -> dict:
+        user = require_user(request)
+        state = kill_switch.reset(actor_id=user["user_id"])
+        return {"active": state.active}
+
+    @app.get("/control-plane/policies")
+    async def cp_policies(request: Request) -> dict:
+        require_user(request)
+        return {
+            "policy_version": POLICY_VERSION,
+            "tools": list_tool_policies(),
+            "agent_roles": [
+                {"role": r.role, "description": r.description, "can_execute": r.can_execute,
+                 "max_level": int(r.max_level)}
+                for r in AGENT_ROLES.values()
+            ],
+        }
+
+    @app.post("/control-plane/capabilities", status_code=201)
+    async def cp_issue_capability(body: CapabilityIssue, request: Request) -> dict:
+        user = require_user(request)
+        token, cap = capability_manager.issue(
+            user_id=user["user_id"], session_id=body.session_id,
+            tool_name=body.tool_name, description=body.description,
+            resource_scope=body.resource_scope,
+            max_executions=max(1, min(body.max_executions, 1000)),
+            ttl_seconds=max(30, min(body.ttl_minutes * 60, 86400)),
+        )
+        return {"capability_token": token, "capability": cap.to_dict()}
+
+    @app.get("/control-plane/capabilities")
+    async def cp_list_capabilities(request: Request) -> dict:
+        user = require_user(request)
+        return {"capabilities": [c.to_dict() for c in capability_manager.list_for_user(user["user_id"])]}
+
+    @app.delete("/control-plane/capabilities/{capability_id}")
+    async def cp_revoke_capability(capability_id: str, request: Request) -> dict:
+        user = require_user(request)
+        cap = capability_manager.get(capability_id)
+        if cap is None or cap.user_id != user["user_id"]:
+            raise HTTPException(status_code=404, detail="capability_not_found")
+        capability_manager.revoke(capability_id)
+        return {"revoked": True}
+
+    @app.get("/control-plane/approvals")
+    async def cp_list_approvals(request: Request) -> dict:
+        user = require_user(request)
+        return {"approvals": [r.to_dict() for r in approval_manager.pending_for_user(user["user_id"])]}
+
+    @app.post("/control-plane/approvals/{approval_id}/approve")
+    async def cp_approve(approval_id: str, request: Request) -> dict:
+        user = require_user(request)
+        token, record = approval_manager.approve(approval_id, user_id=user["user_id"])
+        if record is None:
+            raise HTTPException(status_code=404, detail="approval_not_found")
+        if token is None:
+            raise HTTPException(status_code=409, detail=f"approval_not_approvable:{record.status}")
+        return {"approval_token": token, "approval": record.to_dict()}
+
+    @app.post("/control-plane/approvals/{approval_id}/deny")
+    async def cp_deny(approval_id: str, request: Request) -> dict:
+        user = require_user(request)
+        record = approval_manager.deny(approval_id, user_id=user["user_id"])
+        if record is None:
+            raise HTTPException(status_code=404, detail="approval_not_found")
+        return {"approval": record.to_dict()}
+
+    @app.post("/control-plane/approvals/{approval_id}/cancel")
+    async def cp_cancel(approval_id: str, request: Request) -> dict:
+        user = require_user(request)
+        record = approval_manager.cancel(approval_id, user_id=user["user_id"])
+        if record is None:
+            raise HTTPException(status_code=404, detail="approval_not_found")
+        return {"approval": record.to_dict()}
+
+    @app.post("/control-plane/authorize")
+    async def cp_authorize(body: AuthorizeRequest, request: Request) -> dict:
+        user = require_user(request)
+        try:
+            mode = AutonomyMode(body.autonomy_mode)
+        except ValueError:
+            mode = AutonomyMode.SUPERVISED
+        result = tool_gateway.authorize_and_execute(
+            UserContext(user_id=user["user_id"], session_id=body.session_id),
+            AgentContext(agent_id=f"agent:{body.agent_role}", role=body.agent_role),
+            SessionContext(session_id=body.session_id, task_id=body.task_id),
+            body.tool_name, body.arguments,
+            capability_token=body.capability_token,
+            approval_token=body.approval_token,
+            autonomy_mode=mode,
+            resource_scope=body.resource_scope,
+            destination=body.destination,
+            executor=None,  # dry authorization via API; execution stays in adapters
+        )
+        payload = result.to_dict()
+        payload["executed"] = False
+        payload["note"] = "authorization decision only; tool execution happens in restricted adapters"
+        return payload
+
+    @app.get("/control-plane/audit")
+    async def cp_audit(request: Request, limit: int = Query(50, ge=1, le=200)) -> dict:
+        user = require_user(request)
+        events = audit_logger.list_for_user(user["user_id"], limit=limit)
+        return {
+            "events": [e.to_dict() for e in reversed(events)],
+            "chain_valid": audit_logger.verify_chain(),
+            "suspicious_denials": len(audit_logger.suspicious_activity(user["user_id"])),
+        }
+
+    @app.get("/control-plane/mcp")
+    async def cp_list_mcp(request: Request) -> dict:
+        user = require_user(request)
+        return {"servers": [s.to_dict() for s in mcp_manager.list_servers(user["user_id"])]}
+
+    @app.post("/control-plane/mcp/servers", status_code=201)
+    async def cp_register_mcp(body: McpRegisterRequest, request: Request) -> dict:
+        user = require_user(request)
+        try:
+            server = mcp_manager.register(
+                name=body.name, publisher=body.publisher, source=body.source,
+                transport=body.transport, endpoint=body.endpoint, tools=body.tools,
+                user_id=user["user_id"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return server.to_dict()
+
+    @app.post("/control-plane/mcp/servers/{server_id}/consent")
+    async def cp_mcp_consent(server_id: str, body: McpConsentRequest, request: Request) -> dict:
+        user = require_user(request)
+        server = mcp_manager.get_server(server_id)
+        if server is None or server.user_id not in ("", user["user_id"]):
+            raise HTTPException(status_code=404, detail="server_not_found")
+        updated = mcp_manager.grant_consent(server_id, tool_names=body.tool_names)
+        return updated.to_dict() if updated else {"error": "not_found"}
+
+    @app.post("/control-plane/mcp/servers/{server_id}/revoke")
+    async def cp_mcp_revoke(server_id: str, request: Request) -> dict:
+        user = require_user(request)
+        server = mcp_manager.get_server(server_id)
+        if server is None or server.user_id not in ("", user["user_id"]):
+            raise HTTPException(status_code=404, detail="server_not_found")
+        mcp_manager.revoke(server_id)
+        return {"revoked": True}
+
 
     # -- devices (daemon pairing status) ---------------------------------------
     @app.get("/api/devices")

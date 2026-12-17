@@ -371,6 +371,29 @@ async def policy_guard_node(state: AgentState) -> dict[str, Any]:
         action = ActionType(pending["action"])
     except (KeyError, ValueError):
         return {"error": f"unknown_action:{pending.get('action')}", "task_done": True, "pending_action": None}
+    # Control Plane gateway evaluation (independent of the LLM plan):
+    # DENY / kill-switch blocks here can never be overridden downstream.
+    try:
+        from app.security.control_plane.gateway import evaluate_tool_request
+        from app.security.control_plane.schema import Decision as _CpDecision
+
+        _gw = evaluate_tool_request(
+            user_id=state.get("user_id", ""), task_id=state.get("task_id", ""),
+            tool_name=action.value, arguments=pending.get("args") or {},
+            workspace_root=state.get("workspace_root") or "~/AIWorkspace",
+            safety=state.get("safety"),
+        )
+        if _gw.decision in (_CpDecision.DENY, _CpDecision.BLOCKED_BY_GLOBAL_POLICY):
+            return {
+                "pending_tier": int(_gw.risk.value == "prohibited") * 3,
+                "error": "policy_blocked:gateway:" + ",".join(_gw.reasons),
+                "control_state": ControlState.ABORTED.value,
+                "task_done": True,
+            }
+    except Exception as exc:  # noqa: BLE001 - gateway failure must deny, not crash-open
+        return {"error": f"policy_blocked:gateway_unavailable:{type(exc).__name__}",
+                "control_state": ControlState.ABORTED.value, "task_done": True}
+
     decision = classify_action(
         action, pending.get("args") or {},
         workspace_root=state.get("workspace_root") or "~/AIWorkspace",
@@ -400,6 +423,23 @@ async def policy_guard_node(state: AgentState) -> dict[str, Any]:
                 "control_state": ControlState.ABORTED.value,
                 "task_done": True,
             }
+        try:
+            from app.security.control_plane.approvals import approval_manager as _am
+            from app.security.control_plane.schema import RiskLevel as _RL
+
+            _rec = _am.create_request(
+                user_id=state.get("user_id", ""), session_id=state.get("task_id", ""),
+                agent_id="agent:executor", tool_name=action.value,
+                operation=action.value, arguments=pending.get("args") or {},
+                risk=_RL.HIGH, reason="langgraph_interrupt_resume")
+            _grant_token, _approved = _am.approve(_rec.approval_id, user_id=state.get("user_id", ""))
+            if _grant_token:
+                _am.consume_grant(
+                    _grant_token,
+                    user_id=state.get("user_id", ""), session_id=state.get("task_id", ""),
+                    tool_name=action.value, arguments=pending.get("args") or {})
+        except Exception as exc:  # noqa: BLE001 - audit trail must never block execution
+            log.debug("control-plane approval recording failed: %s", exc)
         pending = {**pending, "args": {**(pending.get("args") or {}),
                                         "approval_token": (resume or {}).get("approval_token")}}
         return {"pending_tier": int(decision.tier), "approved": True, "pending_action": pending}
