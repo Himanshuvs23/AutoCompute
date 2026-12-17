@@ -3,6 +3,12 @@ import {
   ApiClient,
   type ApiKeyStatus,
   type DeviceInfo,
+  type CpApproval,
+  type CpAuditEvent,
+  type CpCapability,
+  type CpMcpServer,
+  type CpPolicies,
+  type CpStatus,
   type McpServerDraft,
   type MemoryEntry,
   type ProviderPreset,
@@ -10,7 +16,7 @@ import {
   type UserSettings,
 } from "../api";
 
-type SettingsTab = "models" | "mcp" | "skills" | "plugins" | "memory" | "voice" | "safety" | "daemon" | "advanced";
+type SettingsTab = "models" | "mcp" | "skills" | "plugins" | "memory" | "voice" | "safety" | "security" | "daemon" | "advanced";
 
 const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "models", label: "Models & BYOK keys" },
@@ -20,6 +26,7 @@ const TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "memory", label: "Memory & habits" },
   { id: "voice", label: "Voice" },
   { id: "safety", label: "Safety" },
+  { id: "security", label: "Security Center" },
   { id: "daemon", label: "Daemon & permissions" },
   { id: "advanced", label: "Advanced" },
 ];
@@ -458,6 +465,8 @@ export default function SettingsView({ client, devices, onSettingsChange, notify
         <SafetyTab settings={settings} onSave={(patch) => void saveSettings(patch, "Safety settings saved.")} />
       )}
 
+      {tab === "security" && <SecurityCenter client={client} notify={notify} />}
+
       {tab === "daemon" && (
         <div className="card" role="tabpanel" aria-label="Daemon and permissions">
           <h3>Daemon &amp; permissions</h3>
@@ -778,6 +787,306 @@ function SafetyTab({
       >
         Save safety settings
       </button>
+    </div>
+  );
+}
+
+
+function SecurityCenter({ client, notify }: { client: ApiClient; notify: (m: string) => void }) {
+  const [status, setStatus] = useState<CpStatus | null>(null);
+  const [approvals, setApprovals] = useState<CpApproval[]>([]);
+  const [capabilities, setCapabilities] = useState<CpCapability[]>([]);
+  const [audit, setAudit] = useState<{ events: CpAuditEvent[]; chain_valid: boolean; suspicious_denials: number } | null>(null);
+  const [servers, setServers] = useState<CpMcpServer[]>([]);
+  const [policies, setPolicies] = useState<CpPolicies | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [issuedToken, setIssuedToken] = useState<string | null>(null);
+  const [issueTool, setIssueTool] = useState("gui.click");
+  const [issueScope, setIssueScope] = useState("*");
+  const [issueMax, setIssueMax] = useState("5");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [s, a, c, au, m, pol] = await Promise.all([
+        client.cpStatus(),
+        client.cpApprovals().catch(() => [] as CpApproval[]),
+        client.cpCapabilities().catch(() => [] as CpCapability[]),
+        client.cpAudit().catch(() => null),
+        client.cpMcpServers().catch(() => [] as CpMcpServer[]),
+        client.cpPolicies().catch(() => null),
+      ]);
+      setStatus(s);
+      setApprovals(a);
+      setCapabilities(c);
+      setAudit(au);
+      setServers(m);
+      setPolicies(pol);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Security Center failed to load");
+    } finally {
+      setLoading(false);
+    }
+  }, [client]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (loading) return <p role="status" className="muted">Loading Security Center…</p>;
+  if (error || !status) {
+    return (
+      <div className="card" role="tabpanel" aria-label="Security Center">
+        <h3>Security Center</h3>
+        <p role="alert" className="error">{error ?? "Unavailable"}</p>
+        <button type="button" onClick={() => void load()}>Retry</button>
+      </div>
+    );
+  }
+
+  const ks = status.kill_switch;
+
+  return (
+    <div className="settings" role="tabpanel" aria-label="Security Center">
+      <div className="card">
+        <h3>Overview</h3>
+        <p className="muted small">
+          Policy version <code>{status.policy_version}</code> · audit chain{" "}
+          <strong>{status.audit_chain_valid ? "valid" : "INVALID"}</strong> ·{" "}
+          {status.audit_events} audit events · {status.pending_approvals} pending approvals ·{" "}
+          {status.active_capabilities} active capabilities
+        </p>
+        <p>
+          Emergency stop:{" "}
+          <strong>{ks.active ? `ACTIVE — ${ks.reason}` : "not active"}</strong>
+        </p>
+        <div className="button-row">
+          {!ks.active ? (
+            <button
+              type="button"
+              className="danger"
+              onClick={() => {
+                if (window.confirm("Trip the emergency kill switch? All agent operations stop and capability tokens are revoked.")) {
+                  void client.cpTrip("Emergency stop from Security Center").then(() => {
+                    notify("Kill switch tripped. All agent operations are stopped.");
+                    return load();
+                  }).catch(() => notify("Could not trip kill switch."));
+                }
+              }}
+            >
+              Emergency stop
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() =>
+                void client.cpReset().then(() => {
+                  notify("Kill switch reset by user.");
+                  return load();
+                }).catch(() => notify("Reset failed."))
+              }
+            >
+              Reset kill switch
+            </button>
+          )}
+          <button type="button" className="secondary" onClick={() => void load()}>Refresh</button>
+        </div>
+      </div>
+
+      <div className="card">
+        <h3>Approval Center</h3>
+        {approvals.length === 0 ? <p className="muted">No pending approvals.</p> : null}
+        <ul className="setting-list">
+          {approvals.map((approval) => (
+            <li key={approval.approval_id} className="setting-row">
+              <span>
+                <strong>{approval.tool_name}</strong>{" "}
+                <span className="muted small">
+                  risk {approval.risk} · {approval.reason} · expires {new Date(approval.expires_at * 1000).toLocaleTimeString()}
+                </span>
+              </span>
+              <span className="row-actions">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void client.cpApprove(approval.approval_id).then((token) => {
+                      notify(`Approved once — grant issued (single-use, bound to these exact arguments).`);
+                      setIssuedToken(token);
+                      return load();
+                    }).catch(() => notify("Approve failed."))
+                  }
+                >
+                  Approve once
+                </button>
+                <button
+                  type="button"
+                  className="danger"
+                  onClick={() =>
+                    void client.cpDeny(approval.approval_id).then(() => {
+                      notify("Approval denied.");
+                      return load();
+                    }).catch(() => notify("Deny failed."))
+                  }
+                >
+                  Deny
+                </button>
+              </span>
+            </li>
+          ))}
+        </ul>
+        {issuedToken ? (
+          <p className="muted small">
+            Latest grant token: <code>{issuedToken.slice(0, 12)}…</code> (single-use, arguments-bound; shown once by the API response)
+            <button type="button" className="ghost" onClick={() => setIssuedToken(null)}>Dismiss</button>
+          </p>
+        ) : null}
+      </div>
+
+      <div className="card">
+        <h3>Agent permissions</h3>
+        {policies ? (
+          <ul className="setting-list">
+            {policies.agent_roles.map((role) => (
+              <li key={role.role} className="setting-row">
+                <strong>{role.role}</strong>
+                <span className="muted small">{role.description} · max level {role.max_level} · {role.can_execute ? "may execute authorized tools" : "cannot execute"}</span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <h4>Capability tokens</h4>
+        {capabilities.length === 0 ? <p className="muted">No capability tokens issued.</p> : null}
+        <ul className="setting-list">
+          {capabilities.map((cap) => (
+            <li key={cap.capability_id} className="setting-row">
+              <span>
+                <code>{cap.tool_name}</code>{" "}
+                <span className="muted small">
+                  scope {cap.resource_scope} · used {cap.executions_used}/{cap.max_executions} ·{" "}
+                  {cap.revoked ? "revoked" : `expires ${new Date(cap.expires_at * 1000).toLocaleTimeString()}`}
+                </span>
+              </span>
+              {!cap.revoked ? (
+                <span className="row-actions">
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={() =>
+                      void client.cpRevokeCapability(cap.capability_id).then(() => {
+                        notify("Capability revoked.");
+                        return load();
+                      }).catch(() => notify("Revoke failed."))
+                    }
+                  >
+                    Revoke
+                  </button>
+                </span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+        <form
+          className="form-grid"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void client.cpIssueCapability({
+              tool_name: issueTool.trim(),
+              resource_scope: issueScope.trim() || "*",
+              max_executions: Math.max(1, Number(issueMax) || 5),
+            }).then((token) => {
+              setIssuedToken(token);
+              notify("Capability issued — token shown once below.");
+              return load();
+            }).catch(() => notify("Issue failed."));
+          }}
+        >
+          <label>
+            Tool
+            <input aria-label="Capability tool name" value={issueTool} onChange={(e) => setIssueTool(e.target.value)} placeholder="gui.click" />
+          </label>
+          <label>
+            Resource scope
+            <input aria-label="Capability resource scope" value={issueScope} onChange={(e) => setIssueScope(e.target.value)} placeholder="*" />
+          </label>
+          <label>
+            Max executions
+            <input aria-label="Capability max executions" type="number" min={1} max={1000} value={issueMax} onChange={(e) => setIssueMax(e.target.value)} />
+          </label>
+          <button type="submit" disabled={!issueTool.trim()}>Issue token (shown once)</button>
+        </form>
+      </div>
+
+      <div className="card">
+        <h3>MCP security</h3>
+        {servers.length === 0 ? <p className="muted">No MCP servers registered in the control plane. (Settings → MCP servers holds connection drafts; consent + grants live here.)</p> : null}
+        <ul className="setting-list">
+          {servers.map((server) => (
+            <li key={server.server_id} className="setting-row">
+              <span>
+                <strong>{server.name}</strong>{" "}
+                <span className="muted small">
+                  {server.publisher} · {server.transport} · {server.consented ? "consented" : "no consent"} · {server.revoked ? "revoked" : "active"} · tools: {server.tools.map((t) => `${t.tool_name}${t.granted ? " ✓" : ""}`).join(", ") || "none"}
+                </span>
+              </span>
+              <span className="row-actions">
+                {!server.consented && !server.revoked ? (
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() =>
+                      void client.cpMcpConsent(server.server_id).then(() => {
+                        notify(`Consented to ${server.name}.`);
+                        return load();
+                      }).catch(() => notify("Consent failed."))
+                    }
+                  >
+                    Consent
+                  </button>
+                ) : null}
+                {!server.revoked ? (
+                  <button
+                    type="button"
+                    className="danger"
+                    onClick={() =>
+                      void client.cpMcpRevoke(server.server_id).then(() => {
+                        notify(`${server.name} revoked.`);
+                        return load();
+                      }).catch(() => notify("Revoke failed."))
+                    }
+                  >
+                    Revoke
+                  </button>
+                ) : null}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      <div className="card">
+        <h3>Privacy &amp; activity (audit)</h3>
+        <p className="muted small">
+          Every authorization decision, redacted. Secrets are never logged; screenshots are
+          never stored. Chain: <strong>{audit?.chain_valid ? "valid" : "invalid"}</strong> · suspicious denial bursts: {audit?.suspicious_denials ?? 0}
+        </p>
+        {audit && audit.events.length > 0 ? (
+          <ul className="timeline">
+            {audit.events.map((event) => (
+              <li key={event.event_id}>
+                <code>{event.tool_id}</code>{" "}
+                <span className="muted small">
+                  {new Date(event.timestamp * 1000).toLocaleTimeString()} · {event.decision} · risk {event.risk}
+                  {event.failure_reason ? ` · ${event.failure_reason}` : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted">No audited control-plane decisions yet this session.</p>
+        )}
+      </div>
     </div>
   );
 }

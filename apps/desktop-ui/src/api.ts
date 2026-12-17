@@ -215,6 +215,100 @@ export class ApiClient {
     });
     if (!res.ok) throw new Error(`Delete memory failed (${res.status})`);
   }
+
+  async cpStatus(): Promise<CpStatus> {
+    const res = await fetch(`${API_BASE}/control-plane/status`, { headers: this.headers() });
+    if (!res.ok) throw new Error(`Control-plane status failed (${res.status})`);
+    return (await res.json()) as CpStatus;
+  }
+
+  async cpTrip(reason: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/control-plane/kill-switch`, {
+      method: "POST", headers: this.headers(), body: JSON.stringify({ reason }),
+    });
+    if (!res.ok) throw new Error(`Kill switch failed (${res.status})`);
+  }
+
+  async cpReset(): Promise<void> {
+    const res = await fetch(`${API_BASE}/control-plane/kill-switch/reset`, {
+      method: "POST", headers: this.headers(), body: JSON.stringify({}),
+    });
+    if (!res.ok) throw new Error(`Kill-switch reset failed (${res.status})`);
+  }
+
+  async cpPolicies(): Promise<CpPolicies> {
+    const res = await fetch(`${API_BASE}/control-plane/policies`, { headers: this.headers() });
+    if (!res.ok) throw new Error(`Policies failed (${res.status})`);
+    return (await res.json()) as CpPolicies;
+  }
+
+  async cpCapabilities(): Promise<CpCapability[]> {
+    const res = await fetch(`${API_BASE}/control-plane/capabilities`, { headers: this.headers() });
+    if (!res.ok) throw new Error(`Capabilities failed (${res.status})`);
+    return ((await res.json()) as { capabilities: CpCapability[] }).capabilities ?? [];
+  }
+
+  async cpIssueCapability(input: { tool_name: string; resource_scope: string; max_executions: number }): Promise<string> {
+    const res = await fetch(`${API_BASE}/control-plane/capabilities`, {
+      method: "POST", headers: this.headers(), body: JSON.stringify(input),
+    });
+    if (!res.ok) throw new Error(`Issue capability failed (${res.status})`);
+    return ((await res.json()) as { capability_token: string }).capability_token;
+  }
+
+  async cpRevokeCapability(capabilityId: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/control-plane/capabilities/${capabilityId}`, {
+      method: "DELETE", headers: this.headers(),
+    });
+    if (!res.ok) throw new Error(`Revoke capability failed (${res.status})`);
+  }
+
+  async cpApprovals(): Promise<CpApproval[]> {
+    const res = await fetch(`${API_BASE}/control-plane/approvals`, { headers: this.headers() });
+    if (!res.ok) throw new Error(`Approvals failed (${res.status})`);
+    return ((await res.json()) as { approvals: CpApproval[] }).approvals ?? [];
+  }
+
+  async cpApprove(approvalId: string): Promise<string> {
+    const res = await fetch(`${API_BASE}/control-plane/approvals/${approvalId}/approve`, {
+      method: "POST", headers: this.headers(), body: JSON.stringify({}),
+    });
+    if (!res.ok) throw new Error(`Approve failed (${res.status})`);
+    return ((await res.json()) as { approval_token: string }).approval_token;
+  }
+
+  async cpDeny(approvalId: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/control-plane/approvals/${approvalId}/deny`, {
+      method: "POST", headers: this.headers(), body: JSON.stringify({}),
+    });
+    if (!res.ok) throw new Error(`Deny failed (${res.status})`);
+  }
+
+  async cpAudit(): Promise<{ events: CpAuditEvent[]; chain_valid: boolean; suspicious_denials: number }> {
+    const res = await fetch(`${API_BASE}/control-plane/audit?limit=30`, { headers: this.headers() });
+    if (!res.ok) throw new Error(`Audit failed (${res.status})`);
+    return (await res.json()) as { events: CpAuditEvent[]; chain_valid: boolean; suspicious_denials: number };
+  }
+
+  async cpMcpServers(): Promise<CpMcpServer[]> {
+    const res = await fetch(`${API_BASE}/control-plane/mcp`, { headers: this.headers() });
+    if (!res.ok) throw new Error(`MCP list failed (${res.status})`);
+    return ((await res.json()) as { servers: CpMcpServer[] }).servers ?? [];
+  }
+
+  async cpMcpConsent(serverId: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/control-plane/mcp/servers/${serverId}/consent`, {
+      method: "POST", headers: this.headers(), body: JSON.stringify({}),
+    });
+    if (!res.ok) throw new Error(`MCP consent failed (${res.status})`);
+  }
+
+  async cpMcpRevoke(serverId: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/control-plane/mcp/servers/${serverId}/revoke`, {
+      method: "POST", headers: this.headers(), body: JSON.stringify({}),
+    });
+    if (!res.ok) throw new Error(`MCP revoke failed (${res.status})`);
+  }
 }
 
 export { API_BASE };
@@ -307,4 +401,63 @@ export interface MemoryEntry {
   confirmed: boolean;
   created_at: number;
   updated_at: number;
+}
+
+
+export interface CpStatus {
+  policy_version: string;
+  kill_switch: { active: boolean; reason: string; scope: string; tripped_at: number | null };
+  pending_approvals: number;
+  active_capabilities: number;
+  audit_chain_valid: boolean;
+  audit_events: number;
+}
+
+export interface CpCapability {
+  capability_id: string;
+  tool_name: string;
+  resource_scope: string;
+  max_executions: number;
+  executions_used: number;
+  expires_at: number;
+  revoked: boolean;
+  risk: string;
+}
+
+export interface CpApproval {
+  approval_id: string;
+  tool_name: string;
+  operation: string;
+  target_resource: string;
+  destination: string;
+  risk: string;
+  reason: string;
+  status: string;
+  expires_at: number;
+}
+
+export interface CpAuditEvent {
+  event_id: string;
+  timestamp: number;
+  tool_id: string;
+  operation: string;
+  risk: string;
+  decision: string;
+  failure_reason: string;
+}
+
+export interface CpMcpServer {
+  server_id: string;
+  name: string;
+  publisher: string;
+  transport: string;
+  consented: boolean;
+  revoked: boolean;
+  tools: Array<{ tool_name: string; granted: boolean; level: number }>;
+}
+
+export interface CpPolicies {
+  policy_version: string;
+  tools: Array<{ tool_name: string; level: number; category: string }>;
+  agent_roles: Array<{ role: string; description: string; can_execute: boolean; max_level: number }>;
 }
