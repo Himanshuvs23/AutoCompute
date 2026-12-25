@@ -111,10 +111,28 @@ enum InputService {
         return map
     }()
 
+    /// Serializes all typing: two writers can never interleave chars.
+    static let typingLock = NSLock()
+
     @discardableResult
     static func typeText(_ text: String) -> Int {
+        typingLock.lock()
+        defer { typingLock.unlock() }
+        return typeTextLocked(text, expectedBundleId: nil)
+    }
+
+    @discardableResult
+    static func typeTextLocked(_ text: String, expectedBundleId: String?) -> Int {
         var count = 0
         for ch in text {
+            // Per-character focus guard: if the frontmost app changed
+            // (user grabbed control / another writer), stop immediately
+            // instead of spraying the rest into the wrong window.
+            if let expectedBundleId, !expectedBundleId.isEmpty {
+                let front = AccessibilityService.frontmostAppInfo()
+                let frontBundle = front["bundle_id"] as? String ?? ""
+                if frontBundle != expectedBundleId { return -2 }
+            }
             // Human-like pacing: ~35-70ms between chars (deterministic
             // pseudo-variation, no randomness), spaces slightly faster.
             let pause: TimeInterval = (ch == " ") ? 0.02 : 0.035 + 0.008 * Double(count % 5)
@@ -227,7 +245,7 @@ extension InputService {
         guard AccessibilityService.focusedEditableInfo()?.bundleId == ownerBundle else {
             return -1  // focus did not land on the intended app: refuse to spray keys
         }
-        return typeText(text)
+        return typeTextLocked(text, expectedBundleId: ownerBundle)
     }
 }
 
@@ -248,7 +266,7 @@ extension InputService {
         _ = AccessibilityService.focusFirstEditable()
         Thread.sleep(forTimeInterval: 0.15)
         guard AccessibilityService.focusedEditableInfo() != nil else { return -1 }
-        return typeText(text)
+        return typeTextLocked(text, expectedBundleId: expectedBundleId)
     }
 
     @discardableResult

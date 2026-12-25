@@ -200,7 +200,12 @@ function spawnSidecar(): void {
     process.stderr.write(`[autocompute] python sidecar exited (${code})\n`);
     sidecar = null;
     setTaskActive(false, { status: "completed" });
-    if (!quitting && process.env.AUTOCOMPUTE_NO_SIDECAR !== "1" && sidecarRestarts < 10) {
+    const pendingGoal = (() => {
+      try {
+        return readFileSync(path.join(app.getPath("userData"), "current-goal.txt"), "utf-8").trim().length > 0;
+      } catch { return false; }
+    })();
+    if (!quitting && pendingGoal && process.env.AUTOCOMPUTE_NO_SIDECAR !== "1" && sidecarRestarts < 3) {
       sidecarRestarts += 1;
       sidecarRespawnTimer = setTimeout(() => spawnSidecar(), 2000);
     }
@@ -489,13 +494,15 @@ app.whenReady().then(() => {
   pushPillTheme();
   setInterval(pushPillTheme, 60_000);
 
-  // Local-first: spawn the controller whenever the native helper exists
-  // (or explicitly forced). A cloud JWT is only needed for sync features.
+  // NO auto-start: the agent must never act without an explicit goal
+  // from the user. Clear any stale goal file from previous sessions so
+  // nothing can replay. The controller spawns only on task submission.
+  try {
+    const stale = path.join(app.getPath("userData"), "current-goal.txt");
+    if (existsSync(stale)) writeFileSync(stale, "");
+  } catch { /* best effort */ }
   if (process.env.AUTOCOMPUTE_NO_SIDECAR === "1") {
     process.stderr.write("[autocompute] sidecar spawn disabled (AUTOCOMPUTE_NO_SIDECAR=1)\n");
-  } else if (resolveNativeHelper() || process.env.AUTOCOMPUTE_SIDECAR === "1") {
-    writeFileSync(path.join(app.getPath("userData"), "current-goal.txt"), "open Notes and type: hello from AutoCompute");
-    spawnSidecar();
   }
 
   app.on("activate", () => {

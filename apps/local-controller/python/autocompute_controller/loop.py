@@ -46,10 +46,19 @@ class GuiLoop:
         try:
             capture = self.client.request("capture", {"max_width": 1280}, timeout=30)
         except Exception:
-            # Transient capture stalls happen under tap load; one retry
-            # with a narrower frame almost always succeeds.
-            time.sleep(0.4)
-            capture = self.client.request("capture", {"max_width": 1024}, timeout=30)
+            # Transient capture stalls happen under tap/load contention;
+            # retry twice with narrower frames before giving up.
+            last_exc: Exception | None = None
+            capture = None
+            for _width in (1024, 800):
+                try:
+                    time.sleep(0.6)
+                    capture = self.client.request("capture", {"max_width": _width}, timeout=30)
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+            if capture is None:
+                raise last_exc  # type: ignore[misc]
         try:
             ax = self.client.request("ax_tree", {"max_nodes": 150, "max_depth": 5}, timeout=20)
         except Exception:  # noqa: BLE001 - AX is best-effort enrichment
