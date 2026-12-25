@@ -764,6 +764,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="task_not_found")
         return record.to_dict()
 
+    @app.get("/api/tasks/{task_id}/chat")
+    async def task_chat(task_id: str, request: Request) -> dict:
+        """Full human<->AI conversation for one task, oldest first.
+
+        Derived from the task record + its event timeline: the human's
+        goal, progress events, approval/takeover exchanges, and the AI's
+        final reply. This is what the Chat screen renders."""
+        user = require_user(request)
+        record = await task_store.get(task_id, user_id=user["user_id"])
+        if record is None:
+            raise HTTPException(status_code=404, detail="task_not_found")
+        messages: list[dict] = [{
+            "role": "human", "kind": "goal", "text": record.goal,
+            "status": record.status,
+        }]
+        for event in record.events:
+            stage = str(event.get("stage") or event.get("type") or "event")
+            text = str(event.get("message") or event.get("transcript") or "")
+            if stage == "voice":
+                messages.append({"role": "human", "kind": "voice", "text": text or str(event.get("transcript", ""))})
+            elif stage in {"approval_request", "human_takeover"}:
+                messages.append({"role": "ai", "kind": stage, "text": text or stage})
+            elif stage == "completed":
+                messages.append({"role": "ai", "kind": "result", "text": text or (record.final_summary or "")})
+            elif text:
+                messages.append({"role": "ai", "kind": "progress", "text": text})
+        if record.final_summary and not any(m["kind"] == "result" for m in messages):
+            messages.append({"role": "ai", "kind": "result", "text": record.final_summary})
+        if record.error:
+            messages.append({"role": "ai", "kind": "error", "text": record.error})
+        return {
+            "task_id": record.task_id, "goal": record.goal,
+            "status": record.status, "control_state": record.control_state,
+            "messages": messages,
+        }
+
     @app.post("/api/tasks/{task_id}/resume")
     async def resume_task(task_id: str, body: ResumeRequest, request: Request) -> dict:
         user = require_user(request)

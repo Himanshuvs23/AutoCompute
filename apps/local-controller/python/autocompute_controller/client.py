@@ -11,9 +11,9 @@ from __future__ import annotations
 import json
 import logging
 import os
-import subprocess as _sp
 import queue
 import subprocess
+import subprocess as _sp
 import threading
 import time
 import uuid
@@ -36,16 +36,17 @@ class SwiftHelperClient:
         self._lockfile = "/tmp/autocompute-helper.lock"
         if os.path.exists(self._lockfile):
             try:
-                old_pid = int(open(self._lockfile).read().strip())
+                with open(self._lockfile) as fh:
+                    old_pid = int(fh.read().strip())
                 try:
                     os.kill(old_pid, 0)
                     # Stale competitor: terminate it so capture works.
-                    _sp.run(["pkill", "-f", "AutoComputeHelper"], capture_output=True, timeout=10)
+                    _sp.run(["pkill", "-f", "AutoComputeHelper"], check=False, capture_output=True, timeout=10)
                     time.sleep(0.5)
-                except OSError:
-                    pass  # stale lockfile
-            except Exception:  # noqa: BLE001
-                pass
+                except OSError as exc:
+                    log.debug("stale helper lockfile ignored: %s", exc)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("helper lockfile read failed: %s", exc)
         try:
             with open(self._lockfile, "w") as fh:
                 fh.write(str(os.getpid()))
@@ -141,7 +142,7 @@ class SwiftHelperClient:
         return self.request("capture", {"max_width": max_width}, timeout=30)
 
     def ax_tree(self) -> dict:
-        return self.request("ax_tree", {"max_nodes": 150, "max_depth": 5}, timeout=20)
+        return self.request("ax_tree", {"max_nodes": 600, "max_depth": 8}, timeout=20)
 
     def list_apps(self) -> dict:
         return self.request("list_apps", timeout=10)

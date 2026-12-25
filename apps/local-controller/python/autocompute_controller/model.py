@@ -75,46 +75,12 @@ class DirectModelDecider:
     def close(self) -> None:
         self._client.close()
 
-    def decide(self, observation: dict, goal: str, history: list[dict]) -> GuiAction:
-        ax_nodes = (observation.get("ax") or {}).get("nodes") or []
-        ax_summary = [
-            {"role": n.get("role"), "title": (n.get("title") or "")[:60], "bounds": n.get("bounds")}
-            for n in ax_nodes[:40]
-        ]
-        screen_text = (
-            f"Goal: {goal}\nActive app: {observation.get('active_app')}\n"
-            f"Window: {observation.get('window_title')}\n"
-            f"Accessibility tree (top nodes): {json.dumps(ax_summary)}\n"
-            f"Previous steps: {[s.get('action', {}).get('type') for s in history]}"
-        )
-        content: list[dict] = [{"type": "text", "text": screen_text}]
-        screenshot = observation.get("screenshot_b64")
-        if screenshot:
-            content.append({
-                "type": "image_url",
-                "image_url": {"url": f"data:image/jpeg;base64,{screenshot}"},
-            })
-        payload = {
-            "model": self.config.model,
-            "temperature": 0,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": content},
-            ],
-        }
-        resp = self._client.post(
-            f"{self.config.base_url}/chat/completions",
-            headers={"Authorization": f"Bearer {self.config.api_key}",
-                     "Content-Type": "application/json"},
-            json=payload,
-        )
-        resp.raise_for_status()
-        text = resp.json()["choices"][0]["message"]["content"]
-        return GuiAction.model_validate(_extract_json(text))
-
-
 class HeuristicDecider:
-    """Offline scripted decider for demos/tests (no model call)."""
+    """Offline state-machine decider for demos/tests (no model call).
+
+    Driven by *verified* history: activate -> wait -> (optional click) ->
+    type -> done only after a verified type; honest `fail` after retries.
+    """
 
     def __init__(self) -> None:
         self._step = 0
@@ -133,6 +99,9 @@ class HeuristicDecider:
         return None
 
     def decide(self, observation: dict, goal: str, history: list[dict]) -> GuiAction:
+        """State machine over *verified* steps (history entries carry
+        `verified`). Failed steps are retried once, then the machine
+        moves on honestly instead of looping forever."""
         self._step = len(history) + 1
         app_match = re.search(r"open\s+(?:the\s+)?([A-Z][A-Za-z ]+?)(?:\s+and|\s*$|\.)", goal or "")
         app_name = app_match.group(1).strip() if app_match else (
@@ -142,19 +111,39 @@ class HeuristicDecider:
                     "safari": "com.apple.Safari", "terminal": "com.apple.Terminal"}
         text_match = re.search(r":\s*(.+)$", goal or "")
         text = text_match.group(1).strip() if text_match else "Hello from AutoCompute"
-        done_types = [s.get("action", {}).get("type") for s in history]
-        if "activate_app" not in done_types:
+
+        def count(kind: str, verified_only: bool = False) -> int:
+            return sum(1 for s in history
+                       if s.get("action", {}).get("type") == kind
+                       and (not verified_only or s.get("verified")))
+
+        active = (observation.get("active_app") or "").lower()
+        # 1) ensure target app is frontmost (verified activation counts)
+        if active != app_name.lower() and count("activate_app", verified_only=True) == 0:
             return GuiAction(type="activate_app", app_name=app_name,
                              bundle_id=_bundles.get(app_name.lower()), label=f"Opening {app_name}")
-        if "wait" not in done_types:
+        # 2) settle once after activation
+        if count("wait") == 0 and count("type", verified_only=True) == 0:
             return GuiAction(type="wait", seconds=1.0, label="Waiting for app")
-        if (observation.get("active_app") or "").lower() != app_name.lower():
-            return GuiAction(type="activate_app", app_name=app_name,
-                             bundle_id=_bundles.get(app_name.lower()), label=f"Re-focusing {app_name}")
+        # 3) already typed-and-verified -> done
+        if count("type", verified_only=True) >= 1:
+            return GuiAction(type="done", reason="text typed and verified on screen")
+        # 4) click into the text area at most twice (verified or not):
+        #    the atomic click_and_type establishes focus itself, so the
+        #    click here is best-effort positioning only.
         point = self._text_area_point(observation)
-        if point is not None and "click" not in done_types:
+        if point is not None and count("click") < 2 and count("type") == 0:
             return GuiAction(type="click", x=point[0], y=point[1],
                              label="Clicking into the text area")
-        if "type" not in done_types:
+        # 5) type (at most twice: first try, one retry after re-focus)
+        if count("activate_app", verified_only=True) >= 1 and active != app_name.lower() \
+                and count("type") >= 1:
+            return GuiAction(type="activate_app", app_name=app_name,
+                             bundle_id=_bundles.get(app_name.lower()), label=f"Re-focusing {app_name}")
+        if count("type") < 2:
             return GuiAction(type="type", text=text, label="Typing text")
-        return GuiAction(type="done", reason="heuristic script complete")
+        # 6) exhausted honest attempts: report, never fake success
+        return GuiAction(type="fail",
+                         reason="Could not verify typed text on screen after retries; "
+                                "stopping instead of pretending success.")
+

@@ -37,3 +37,30 @@ interface AutocomputeBridge {
 interface Window {
   autocompute?: AutocomputeBridge;
 }
+
+interface SpeechRecognitionResult {
+  isFinal: boolean;
+  [index: number]: { transcript: string };
+}
+
+interface SpeechRecognitionEvent {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResult>;
+}
+
+interface SpeechRecognition {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((event: SpeechRecognitionEvent) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+
+interface Window {
+  SpeechRecognition?: new () => SpeechRecognition;
+  // webkit prefixed variants are read via casts in ChatView
+}

@@ -309,6 +309,12 @@ export class ApiClient {
     });
     if (!res.ok) throw new Error(`MCP revoke failed (${res.status})`);
   }
+
+  async getTaskChat(taskId: string): Promise<TaskChat> {
+    const res = await fetch(`${API_BASE}/api/tasks/${taskId}/chat`, { headers: this.headers() });
+    if (!res.ok) throw new Error(`Load chat failed (${res.status})`);
+    return (await res.json()) as TaskChat;
+  }
 }
 
 export { API_BASE };
@@ -460,4 +466,20 @@ export interface CpPolicies {
   policy_version: string;
   tools: Array<{ tool_name: string; level: number; category: string }>;
   agent_roles: Array<{ role: string; description: string; can_execute: boolean; max_level: number }>;
+}
+
+
+export interface ChatMessage {
+  role: "human" | "ai";
+  kind: string;
+  text: string;
+  status?: string;
+}
+
+export interface TaskChat {
+  task_id: string;
+  goal: string;
+  status: string;
+  control_state: string;
+  messages: ChatMessage[];
 }

@@ -208,3 +208,22 @@ kbd {
 }
 .chip-confirmed { background: var(--ok); }
 .chip-candidate { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border-strong); }
+
+/* ---- chat ---- */
+.chat { display: grid; gap: 12px; }
+.chat-scroll {
+  display: grid; gap: 12px; align-content: start;
+  max-height: 58vh; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 16px;
+}
+.bubble-row { display: grid; gap: 4px; max-width: 82%; }
+.bubble-row.human { justify-self: end; }
+.bubble-row.ai { justify-self: start; }
+.bubble-meta { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.bubble-row.human .bubble-meta { text-align: right; }
+.bubble { border-radius: 16px; padding: 10px 14px; font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+.bubble.human { background: var(--accent); color: #fff; border-bottom-right-radius: 4px; }
+.bubble.ai { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+.chat-form { display: flex; gap: 10px; }
+.chat-form input { flex: 1; }

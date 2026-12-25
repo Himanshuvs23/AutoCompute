@@ -45,7 +45,7 @@ class GuiLoop:
     def observe(self) -> dict:
         try:
             capture = self.client.request("capture", {"max_width": 1280}, timeout=30)
-        except Exception:
+        except Exception:  # noqa: BLE001 - transient capture failure: retry narrower
             # Transient capture stalls happen under tap/load contention;
             # retry twice with narrower frames before giving up.
             last_exc: Exception | None = None
@@ -60,7 +60,7 @@ class GuiLoop:
             if capture is None:
                 raise last_exc  # type: ignore[misc]
         try:
-            ax = self.client.request("ax_tree", {"max_nodes": 150, "max_depth": 5}, timeout=20)
+            ax = self.client.request("ax_tree", {"max_nodes": 600, "max_depth": 8}, timeout=20)
         except Exception:  # noqa: BLE001 - AX is best-effort enrichment
             ax = {"nodes": []}
         return {
@@ -128,8 +128,8 @@ class GuiLoop:
         except Exception:  # noqa: BLE001 - older helpers: direct move
             try:
                 self.client.request("mouse_move", {"x": x, "y": y, "label": ""}, timeout=10)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log.debug("glide fallback failed: %s", exc)
 
     def _execute(self, action: GuiAction, obs: dict) -> None:
         t = action.type
@@ -176,7 +176,7 @@ class GuiLoop:
                     {"text": action.text or "", "expected_bundle_id": _expected_bundle},
                     timeout=30)
                 _ = _res
-                _probe = self.client.request("ax_tree", {"max_nodes": 150, "max_depth": 5}, timeout=20)
+                _probe = self.client.request("ax_tree", {"max_nodes": 600, "max_depth": 8}, timeout=20)
                 _blob = " ".join(
                     f"{n.get('title', '')} {n.get('value', '')}"
                     for n in (_probe.get("nodes") or [])
@@ -215,8 +215,8 @@ class GuiLoop:
         # action (typed/spoken task), so re-arm once at entry only.
         try:
             self.client.request("resume_agent", timeout=10)
-        except Exception:  # noqa: BLE001 - older helpers have no control state
-            pass
+        except Exception as exc:  # noqa: BLE001 - older helpers have no control state
+            log.debug("resume_agent unavailable: %s", exc)
         steps: list[dict] = []
         started_at = time.monotonic()
         seen_actions: dict[str, int] = {}
@@ -289,6 +289,10 @@ class GuiLoop:
                     or after["active_app"] != obs["active_app"])
                 continue
             if action.type == "done":
+                _prev_failed = any(s.get("failed_verify") for s in steps)
+                if _prev_failed and not any(s.get("verified") and s["action"]["type"] == "type" for s in steps):
+                    return {"status": "failed", "steps": steps,
+                            "summary": "Previous action was not verified on screen; refusing to claim completion."}
                 steps.append({"action": action.model_dump(), "verified": True, "note": action.reason})
                 return {"status": "completed", "steps": steps,
                         "summary": action.reason or "Task completed."}

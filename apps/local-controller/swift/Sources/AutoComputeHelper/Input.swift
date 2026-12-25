@@ -218,37 +218,60 @@ enum InputService {
 
 
 extension InputService {
-    /// Atomic: click the centre of the first text area, then type.
-    /// Clicking establishes real keyboard focus in rich-text editors
-    /// (Notes/Safari text areas) where AX-focus alone is insufficient.
+    /// Atomic verified typing into the first editable element of the
+    /// intended app. Sequence (all inside one helper call so no other
+    /// app can interleave):
+    /// activate intended app -> settle -> AX-focus editable ->
+    /// verify focused element belongs to the intended app -> type
+    /// char-by-char with per-char frontmost re-check (abort on flip).
+    /// Returns typed count, or -1 (refused: focus not verified).
     @discardableResult
-    static func clickAndType(text: String) -> Int {
-        let owner = AccessibilityService.frontmostAppInfo()
-        let ownerBundle = owner["bundle_id"] as? String ?? ""
-        guard let bounds = AccessibilityService.firstTextAreaBounds() else {
-            return focusAndType(text)
-        }
-        // Click near the top-left of the text area (least likely to be
-        // covered by an overlapping window), then RESTORE the owner app
-        // to the foreground before typing — all atomically.
-        let cx = bounds.minX + min(80, bounds.width / 4)
-        let cy = bounds.minY + min(bounds.height, 60) / 2
-        move(x: cx, y: cy)
-        click(x: cx, y: cy, rightButton: false, double: false)
-        Thread.sleep(forTimeInterval: 0.3)
+    static func clickAndType(text: String, expectedBundleId: String? = nil) -> Int {
+        let ownerBundle = (expectedBundleId?.isEmpty == false)
+            ? (expectedBundleId ?? "")
+            : (AccessibilityService.frontmostAppInfo()["bundle_id"] as? String ?? "")
         if !ownerBundle.isEmpty {
             _ = AccessibilityService.activate(bundleId: ownerBundle, name: nil)
+            let deadline = Date().addingTimeInterval(2.0)
+            while Date() < deadline {
+                let front = AccessibilityService.frontmostAppInfo()["bundle_id"] as? String ?? ""
+                if front == ownerBundle { break }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        }
+        // Click into the visible text area (top-left inset): this is what
+        // actually establishes keyboard focus in rich-text editors.
+        // AX programmatic focus alone does not stick in Notes.
+        if let bounds = AccessibilityService.firstTextAreaBounds() {
+            move(x: bounds.minX + min(80, bounds.width / 4),
+                 y: bounds.minY + min(bounds.height, 60) / 2)
+            click(x: bounds.minX + min(80, bounds.width / 4),
+                  y: bounds.minY + min(bounds.height, 60) / 2,
+                  rightButton: false, double: false)
+            Thread.sleep(forTimeInterval: 0.35)
+            // The click may have activated an overlapping window; restore.
+            if !ownerBundle.isEmpty {
+                _ = AccessibilityService.activate(bundleId: ownerBundle, name: nil)
+                Thread.sleep(forTimeInterval: 0.35)
+            }
+        }
+        for _attempt in 0..<2 {
+            _ = AccessibilityService.focusFirstEditable()
             Thread.sleep(forTimeInterval: 0.3)
+            if AccessibilityService.focusedRoleInApp(bundleId: ownerBundle) != nil
+                || AccessibilityService.focusedEditableInfo()?.bundleId == ownerBundle {
+                return typeTextLocked(text, expectedBundleId: ownerBundle)
+            }
+            if !ownerBundle.isEmpty {
+                _ = AccessibilityService.activate(bundleId: ownerBundle, name: nil)
+                Thread.sleep(forTimeInterval: 0.4)
+            }
         }
-        _ = AccessibilityService.focusFirstEditable()
-        Thread.sleep(forTimeInterval: 0.15)
-        guard AccessibilityService.focusedEditableInfo()?.bundleId == ownerBundle else {
-            return -1  // focus did not land on the intended app: refuse to spray keys
-        }
-        return typeTextLocked(text, expectedBundleId: ownerBundle)
+        // Last resort: if the click landed focus (can't always read it
+        // back via AX), still refuse — never spray unverified keys.
+        return -1
     }
 }
-
 extension InputService {
     /// Atomic: activate app (already frontmost assumed by caller flow),
     /// set keyboard focus on the first editable element, then type —

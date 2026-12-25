@@ -211,6 +211,18 @@ final class HelperController: @unchecked Sendable {
             controlState = .agent
             noteActivity()
             respond(id: id, ok: true, result: ["control": "agent"])
+        case "diagnose_focus":
+            // raw focused-attribute probe for focus debugging
+            let rawFocus = AccessibilityService.rawFocusedProbe()
+            let front = AccessibilityService.frontmostAppInfo()
+            let focused = AccessibilityService.focusedEditableInfo()
+            let inNotes = AccessibilityService.focusedRoleInApp(bundleId: "com.apple.Notes")
+            respond(id: id, ok: true, result: [
+                "front_bundle": front["bundle_id"] as? String ?? "",
+                "focused_front_role": focused?.role ?? NSNull(),
+                "focused_notes_role": inNotes ?? NSNull(),
+                "raw_focused": rawFocus,
+            ])
         case "control_state":
             let label = controlState == .agent ? "agent" : controlState == .human ? "human" : "idle"
             respond(id: id, ok: true, result: ["control": label])
@@ -246,8 +258,8 @@ final class HelperController: @unchecked Sendable {
             let focused = AccessibilityService.focusFirstEditable()
             respond(id: id, ok: true, result: ["focused": focused])
         case "ax_tree":
-            let maxNodes = Int(num("max_nodes")) > 0 ? Int(num("max_nodes")) : 150
-            let maxDepth = Int(num("max_depth")) > 0 ? Int(num("max_depth")) : 5
+            let maxNodes = Int(num("max_nodes")) > 0 ? Int(num("max_nodes")) : 400
+            let maxDepth = Int(num("max_depth")) > 0 ? Int(num("max_depth")) : 7
             var result: [String: Any] = ["nodes": AccessibilityService.axTree(maxNodes: maxNodes, maxDepth: maxDepth)]
             result.merge(AccessibilityService.frontmostAppInfo()) { _, new in new }
             respond(id: id, ok: true, result: result)
@@ -286,7 +298,15 @@ final class HelperController: @unchecked Sendable {
             respond(id: id, ok: true, result: ["dragged": true])
         case "click_and_type":
             noteActivity()
-            let typedClick = InputService.clickAndType(text: str("text"))
+            if controlState == .human {
+                respond(id: id, ok: false, error: "human_has_control",
+                        message: "User has taken control; typing paused until resume_agent")
+                break
+            }
+            let expectedBundle = (args["expected_bundle_id"] as? String) ?? ""
+            let typedClick = InputService.clickAndType(
+                text: str("text"),
+                expectedBundleId: expectedBundle.isEmpty ? nil : expectedBundle)
             if typedClick < 0 {
                 respond(id: id, ok: false, error: "focus_not_verified",
                         message: "Refused to type: editable focus is not on the intended app")

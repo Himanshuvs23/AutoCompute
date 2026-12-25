@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiClient, type DeviceInfo, type TaskRecord, type UserSettings } from "./api";
 import SettingsView from "./components/SettingsView";
+import ChatView from "./components/ChatView";
 import "./styles.css";
 
 const EXAMPLES = [
@@ -52,7 +53,7 @@ export default function App() {
     () => localStorage.getItem("autocompute_device") ?? `mac-${Math.random().toString(36).slice(2, 8)}`,
   );
   const [authed, setAuthed] = useState(client.authenticated);
-  const [view, setView] = useState<"tasks" | "settings">("tasks");
+  const [view, setView] = useState<"tasks" | "chat" | "settings">("tasks");
   const [goal, setGoal] = useState("");
   const [voiceText, setVoiceText] = useState("stop");
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
@@ -256,6 +257,14 @@ export default function App() {
           </button>
           <button
             type="button"
+            className={view === "chat" ? "nav-item active" : "nav-item"}
+            aria-current={view === "chat" ? "page" : undefined}
+            onClick={() => setView("chat")}
+          >
+            Chat
+          </button>
+          <button
+            type="button"
             className={view === "settings" ? "nav-item active" : "nav-item"}
             aria-current={view === "settings" ? "page" : undefined}
             onClick={() => setView("settings")}
@@ -333,7 +342,19 @@ export default function App() {
         ) : null}
         {error ? <p role="alert" className="error banner">{error}</p> : null}
 
-        {view === "settings" ? (
+        {view === "chat" ? (
+          <main className="main">
+            <ChatView
+              client={client}
+              activeTaskId={active?.task_id ?? null}
+              onTaskCreated={(taskId) => {
+                setActiveId(taskId);
+                void refresh();
+              }}
+              notify={setNotice}
+            />
+          </main>
+        ) : view === "settings" ? (
           <main className="main">
             <SettingsView
               client={client}

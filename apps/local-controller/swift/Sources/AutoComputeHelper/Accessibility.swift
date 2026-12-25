@@ -63,14 +63,20 @@ enum AccessibilityService {
     /// Set keyboard focus on the first editable element (AXTextArea/AXTextField)
     /// in the frontmost app. Returns whether focus was applied.
     @discardableResult
+    static func isEditableRole(_ role: String) -> Bool {
+        return role == kAXTextAreaRole || role == kAXTextFieldRole || role == "AXWebArea"
+    }
+
     static func focusFirstEditable() -> Bool {
         guard let front = NSWorkspace.shared.frontmostApplication else { return false }
         let appElement = AXUIElementCreateApplication(front.processIdentifier)
         var done = false
         func walk(_ element: AXUIElement, depth: Int) {
-            guard !done, depth <= 6 else { return }
+            guard !done, depth <= 8 else { return }
             let role = stringAttr(element, kAXRoleAttribute)
-            if role == kAXTextAreaRole || role == kAXTextFieldRole {
+            if isEditableRole(role) {
+                // Raise first (Notes needs window activation for focus to stick)
+                _ = AXUIElementSetAttributeValue(element, kAXRaiseAction as CFString, kCFBooleanTrue)
                 let err = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
                 if err == .success { done = true; return }
             }
@@ -126,14 +132,29 @@ enum AccessibilityService {
     }
 
     /// (bundle_id, role) of the currently keyboard-focused element, if any.
+    /// Queried from the *frontmost* app's AX tree — callers must first
+    /// ensure the intended app is frontmost (settle loop), otherwise the
+    /// answer describes the wrong app.
     static func focusedEditableInfo() -> (bundleId: String, role: String)? {
         guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
         let appElement = AXUIElementCreateApplication(front.processIdentifier)
         guard let raw = rawAttr(appElement, kAXFocusedUIElementAttribute) else { return nil }
         let el = raw as! AXUIElement
         let role = stringAttr(el, kAXRoleAttribute)
-        guard role == kAXTextAreaRole || role == kAXTextFieldRole else { return nil }
+        guard isEditableRole(role) else { return nil }
         return (front.bundleIdentifier ?? "", role)
+    }
+
+    /// Focused element role queried from a *specific* running app by bundle
+    /// id (no frontmost assumption). Returns nil if that app has no focused
+    /// editable element.
+    static func focusedRoleInApp(bundleId: String) -> String? {
+        guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == bundleId }) else { return nil }
+        let appElement = AXUIElementCreateApplication(app.processIdentifier)
+        guard let raw = rawAttr(appElement, kAXFocusedUIElementAttribute) else { return nil }
+        let el = raw as! AXUIElement
+        let role = stringAttr(el, kAXRoleAttribute)
+        return isEditableRole(role) ? role : nil
     }
 
     static func axTree(maxNodes: Int = 150, maxDepth: Int = 5) -> [[String: Any]] {
@@ -158,8 +179,9 @@ enum AccessibilityService {
                     "width": Double(size.width), "height": Double(size.height)]
         }
 
+        var editables: [[String: Any]] = []
         func walk(_ element: AXUIElement, depth: Int) {
-            guard depth <= maxDepth, nodes.count < maxNodes else { return }
+            guard depth <= maxDepth, nodes.count + editables.count < maxNodes else { return }
             let role = stringAttr(element, kAXRoleAttribute)
             let subrole = stringAttr(element, kAXSubroleAttribute)
             let secure = subrole.contains("Secure")
@@ -174,7 +196,13 @@ enum AccessibilityService {
                 "value": value, "secure": secure, "depth": depth,
             ]
             if let b = bounds(of: element) { node["bounds"] = b }
-            nodes.append(node)
+            // Editable elements first: the controller needs the editor in
+            // the first chunk even when the tree is huge (Notes folders).
+            if isEditableRole(role) {
+                editables.append(node)
+            } else {
+                nodes.append(node)
+            }
 
             if let children = rawAttr(element, kAXChildrenAttribute) as? [AXUIElement] {
                 for child in children { walk(child, depth: depth + 1) }
@@ -182,7 +210,7 @@ enum AccessibilityService {
         }
 
         walk(appElement, depth: 0)
-        return nodes
+        return editables + nodes
     }
 }
 
@@ -209,5 +237,25 @@ extension AccessibilityService {
         }
         walk(appElement, depth: 0)
         return done
+    }
+}
+
+
+extension AccessibilityService {
+    /// Raw AXFocusedUIElement probe (role/title/subrole) for focus debugging.
+    static func rawFocusedProbe() -> [String: Any] {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return ["present": false] }
+        let appElement = AXUIElementCreateApplication(front.processIdentifier)
+        guard let raw = rawAttr(appElement, kAXFocusedUIElementAttribute) else {
+            return ["present": false, "front": front.bundleIdentifier ?? ""]
+        }
+        let el = raw as! AXUIElement
+        return [
+            "present": true,
+            "front": front.bundleIdentifier ?? "",
+            "role": stringAttr(el, kAXRoleAttribute),
+            "subrole": stringAttr(el, kAXSubroleAttribute),
+            "title": String(stringAttr(el, kAXTitleAttribute).prefix(80)),
+        ]
     }
 }
