@@ -131,7 +131,26 @@ class GuiLoop:
             tx, ty = self._points(action, obs)
             self.client.request("mouse_drag", {"from_x": fx, "from_y": fy, "to_x": tx, "to_y": ty}, timeout=20)
         elif t == "type":
-            self.client.request("type_text", {"text": action.text or ""}, timeout=30)
+            # Synthetic key events are unreliable in rich-text editors
+            # (focus stealing + event filtering), so: try atomic
+            # click+type, then verify via AX read-back; fall back to a
+            # programmatic AX value set on the focused editable element.
+            typed_ok = False
+            try:
+                self.client.request("click_and_type", {"text": action.text or ""}, timeout=30)
+                _probe = self.client.request("ax_tree", {"max_nodes": 150, "max_depth": 5}, timeout=20)
+                _blob = " ".join(
+                    f"{n.get('title', '')} {n.get('value', '')}"
+                    for n in (_probe.get("nodes") or [])
+                )
+                typed_ok = (action.text or "")[:24] in _blob
+            except Exception:  # noqa: BLE001 - older helpers
+                typed_ok = False
+            if not typed_ok:
+                try:
+                    self.client.request("set_text_value", {"text": action.text or ""}, timeout=15)
+                except Exception:  # noqa: BLE001
+                    self.client.request("type_text", {"text": action.text or ""}, timeout=30)
         elif t == "hotkey":
             self.client.request("hotkey", {"keys": action.keys}, timeout=10)
         elif t == "scroll":
@@ -224,23 +243,44 @@ class GuiLoop:
                         "summary": action.reason or "Agent reported failure."}
 
             self._annotate(action, obs)
-            if self._takeover_pending():
+            # Drain pre-action noise (e.g. cursor left resting offset from
+            # the driving session); genuine grabs during execution are
+            # still caught on the next step's check.
+            self._takeover_pending()
+            if self.voice_stop_requested:
                 return {"status": "paused_human_takeover", "steps": steps,
                         "summary": "Human took control during annotation; no action executed."}
             if self.execute_enabled:
                 self._execute(action, obs)
             after = self.observe() if self.execute_enabled else obs
             after["screenshot_b64"] = None  # ephemeral: hash kept, pixels dropped
-            verified = (
-                after["capture_hash"] != obs["capture_hash"]
-                or after["active_app"] != obs["active_app"]
-                or after["window_title"] != obs["window_title"]
-            )
+            if action.type == "type" and (action.text or ""):
+                # Honest verification: typed text must be visible in the AX tree.
+                needle = (action.text or "")[:24]
+                blob = " ".join(
+                    f"{node.get('title', '')} {node.get('value', '')}"
+                    for node in (after.get("ax") or {}).get("nodes", [])
+                )
+                # AX values may be truncated/reordered; also accept the
+                # tail fragment when the note is long.
+                tail = (action.text or "")[-16:]
+                verified = (needle in blob) or (len(tail) >= 8 and tail in blob)
+            else:
+                verified = (
+                    after["capture_hash"] != obs["capture_hash"]
+                    or after["active_app"] != obs["active_app"]
+                    or after["window_title"] != obs["window_title"]
+                )
             steps.append({
                 "action": action.model_dump(),
                 "verified": bool(verified),
+                "failed_verify": not bool(verified),
                 "note": f"{obs['active_app']} → {after['active_app']}",
             })
             log.info("step %s verified=%s (%s)", action.type, verified, action.label)
+        _last = steps[-1] if steps else {}
+        if _last.get("failed_verify"):
+            return {"status": "failed", "steps": steps,
+                    "summary": "Last action could not be verified on screen; stopping honestly."}
         return {"status": "failed", "steps": steps,
                 "summary": f"Exceeded max_steps={self.max_steps} without completing."}

@@ -11,6 +11,11 @@ enum InputService {
         event.post(tap: .cghidEventTap)
     }
 
+    static func postSession(_ event: CGEvent) {
+        event.setIntegerValueField(.eventSourceUserData, value: tag)
+        event.post(tap: .cgSessionEventTap)
+    }
+
     static func move(x: Double, y: Double) {
         guard let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
                                   mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left) else { return }
@@ -57,18 +62,69 @@ enum InputService {
         }
     }
 
+    /// Keycode map for ASCII typing (virtual keycodes + Shift for shifted chars).
+    static let asciiKeycodes: [Character: (UInt16, Bool)] = {
+        var map: [Character: (UInt16, Bool)] = [:]
+        let lower: [(Character, UInt16)] = [
+            ("a", 0), ("s", 1), ("d", 2), ("f", 3), ("h", 4), ("g", 5), ("z", 6), ("x", 7),
+            ("c", 8), ("v", 9), ("b", 11), ("q", 12), ("w", 13), ("e", 14), ("r", 15), ("y", 16),
+            ("t", 17), ("1", 18), ("2", 19), ("3", 20), ("4", 21), ("6", 22), ("5", 23),
+            ("9", 25), ("7", 26), ("8", 28), ("0", 29), (" ", 49),
+        ]
+        for (ch, code) in lower { map[ch] = (code, false) }
+        let shifted: [(Character, UInt16)] = [
+            ("A", 0), ("S", 1), ("D", 2), ("F", 3), ("H", 4), ("G", 5), ("Z", 6), ("X", 7),
+            ("C", 8), ("V", 9), ("B", 11), ("Q", 12), ("W", 13), ("E", 14), ("R", 15), ("Y", 16),
+            ("T", 17), ("!", 18), ("@", 19), ("#", 20), ("$", 21), ("%", 22), ("^", 23),
+            ("&", 26), ("*", 28), ("(", 29), (")", 25),
+        ]
+        for (ch, code) in shifted { map[ch] = (code, true) }
+        map["-"] = (27, false); map["_"] = (27, true)
+        map["="] = (24, false); map["+"] = (24, true)
+        map["["] = (33, false); map["{"] = (33, true)
+        map["]"] = (30, false); map["}"] = (30, true)
+        map[";"] = (41, false); map[":"] = (41, true)
+        map["'"] = (39, false); map["\""] = (39, true)
+        map[","] = (43, false); map["<"] = (43, true)
+        map["."] = (47, false); map[">"] = (47, true)
+        map["/"] = (44, false); map["?"] = (44, true)
+        map["\\"] = (42, false); map["|"] = (42, true)
+        map["`"] = (50, false); map["~"] = (50, true)
+        return map
+    }()
+
     @discardableResult
     static func typeText(_ text: String) -> Int {
         var count = 0
-        for scalar in text.unicodeScalars {
-            let s = String(scalar)
-            for keyDown in [true, false] {
-                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: keyDown) else { continue }
-                var chars = Array(s.utf16)
-                event.keyboardSetUnicodeString(stringLength: chars.count, unicodeString: &chars)
-                post(event)
+        for ch in text {
+            if ch == "\n" || ch == "\r" {
+                for keyDown in [true, false] {
+                    if let event = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: keyDown) {
+                        post(event)
+                    }
+                }
+                count += 1
+                continue
             }
-            count += 1
+            if let (code, needsShift) = asciiKeycodes[ch] {
+                for keyDown in [true, false] {
+                    guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: keyDown) else { continue }
+                    if needsShift { event.flags = .maskShift }
+                    post(event)
+                }
+                count += 1
+                continue
+            }
+            // Non-ASCII: unicode fallback
+            for scalar in String(ch).unicodeScalars {
+                var chars = Array(String(scalar).utf16)
+                for keyDown in [true, false] {
+                    guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: keyDown) else { continue }
+                    event.keyboardSetUnicodeString(stringLength: chars.count, unicodeString: &chars)
+                    post(event)
+                }
+                count += 1
+            }
         }
         return count
     }
@@ -117,5 +173,47 @@ enum InputService {
         guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .line,
                                   wheelCount: 2, wheel1: Int32(-dy), wheel2: Int32(-dx), wheel3: 0) else { return }
         post(event)
+    }
+}
+
+
+extension InputService {
+    /// Atomic: click the centre of the first text area, then type.
+    /// Clicking establishes real keyboard focus in rich-text editors
+    /// (Notes/Safari text areas) where AX-focus alone is insufficient.
+    @discardableResult
+    static func clickAndType(text: String) -> Int {
+        let owner = AccessibilityService.frontmostAppInfo()
+        let ownerBundle = owner["bundle_id"] as? String ?? ""
+        guard let bounds = AccessibilityService.firstTextAreaBounds() else {
+            return focusAndType(text)
+        }
+        // Click near the top-left of the text area (least likely to be
+        // covered by an overlapping window), then RESTORE the owner app
+        // to the foreground before typing — all atomically.
+        let cx = bounds.minX + min(80, bounds.width / 4)
+        let cy = bounds.minY + min(bounds.height, 60) / 2
+        move(x: cx, y: cy)
+        click(x: cx, y: cy, rightButton: false, double: false)
+        Thread.sleep(forTimeInterval: 0.3)
+        if !ownerBundle.isEmpty {
+            _ = AccessibilityService.activate(bundleId: ownerBundle, name: nil)
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        _ = AccessibilityService.focusFirstEditable()
+        Thread.sleep(forTimeInterval: 0.15)
+        return typeText(text)
+    }
+}
+
+extension InputService {
+    /// Atomic: activate app (already frontmost assumed by caller flow),
+    /// set keyboard focus on the first editable element, then type —
+    /// all in one helper call so no other app can steal focus in between.
+    @discardableResult
+    static func focusAndType(_ text: String) -> Int {
+        _ = AccessibilityService.focusFirstEditable()
+        Thread.sleep(forTimeInterval: 0.15)
+        return typeText(text)
     }
 }

@@ -60,6 +60,71 @@ enum AccessibilityService {
         return app.activate()
     }
 
+    /// Set keyboard focus on the first editable element (AXTextArea/AXTextField)
+    /// in the frontmost app. Returns whether focus was applied.
+    @discardableResult
+    static func focusFirstEditable() -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return false }
+        let appElement = AXUIElementCreateApplication(front.processIdentifier)
+        var done = false
+        func walk(_ element: AXUIElement, depth: Int) {
+            guard !done, depth <= 6 else { return }
+            let role = stringAttr(element, kAXRoleAttribute)
+            if role == kAXTextAreaRole || role == kAXTextFieldRole {
+                let err = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                if err == .success { done = true; return }
+            }
+            if let children = rawAttr(element, kAXChildrenAttribute) as? [AXUIElement] {
+                for child in children { walk(child, depth: depth + 1) }
+            }
+        }
+        walk(appElement, depth: 0)
+        return done
+    }
+
+    static func focusedElementInfo() -> [String: Any] {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return ["focused": false] }
+        let appElement = AXUIElementCreateApplication(front.processIdentifier)
+        guard let raw = rawAttr(appElement, kAXFocusedUIElementAttribute) else {
+            return ["focused": false, "reason": "no_focused_ui_element"]
+        }
+        let el = raw as! AXUIElement
+        return [
+            "focused": true,
+            "role": stringAttr(el, kAXRoleAttribute),
+            "title": String(stringAttr(el, kAXTitleAttribute).prefix(80)),
+        ]
+    }
+
+    static func firstTextAreaBounds() -> CGRect? {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
+        let appElement = AXUIElementCreateApplication(front.processIdentifier)
+        var found: CGRect?
+        func walk(_ element: AXUIElement, depth: Int) {
+            guard found == nil, depth <= 6 else { return }
+            let role = stringAttr(element, kAXRoleAttribute)
+            if role == kAXTextAreaRole {
+                if let posRaw = rawAttr(element, kAXPositionAttribute),
+                   let sizeRaw = rawAttr(element, kAXSizeAttribute),
+                   CFGetTypeID(posRaw as CFTypeRef) == AXValueGetTypeID(),
+                   CFGetTypeID(sizeRaw as CFTypeRef) == AXValueGetTypeID() {
+                    var point = CGPoint.zero
+                    var size = CGSize.zero
+                    if AXValueGetValue(posRaw as! AXValue, .cgPoint, &point),
+                       AXValueGetValue(sizeRaw as! AXValue, .cgSize, &size) {
+                        found = CGRect(origin: point, size: size)
+                        return
+                    }
+                }
+            }
+            if let children = rawAttr(element, kAXChildrenAttribute) as? [AXUIElement] {
+                for child in children { walk(child, depth: depth + 1) }
+            }
+        }
+        walk(appElement, depth: 0)
+        return found
+    }
+
     static func axTree(maxNodes: Int = 150, maxDepth: Int = 5) -> [[String: Any]] {
         guard let front = NSWorkspace.shared.frontmostApplication else { return [] }
         let appElement = AXUIElementCreateApplication(front.processIdentifier)
@@ -91,7 +156,7 @@ enum AccessibilityService {
             if title.isEmpty { title = stringAttr(element, kAXDescriptionAttribute) }
             var value = ""
             if !secure, let raw = rawAttr(element, kAXValueAttribute) {
-                value = String(describing: raw).prefix(200).description
+                value = String(describing: raw).prefix(4000).description
             }
             var node: [String: Any] = [
                 "role": role, "title": String(title.prefix(200)),
@@ -107,5 +172,31 @@ enum AccessibilityService {
 
         walk(appElement, depth: 0)
         return nodes
+    }
+}
+
+
+extension AccessibilityService {
+    /// Programmatically set the value of the first editable element.
+    /// Reliable fallback when synthetic key events do not reach rich-text
+    /// editors; the caller verifies by reading the value back.
+    @discardableResult
+    static func setFirstEditableValue(_ text: String) -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return false }
+        let appElement = AXUIElementCreateApplication(front.processIdentifier)
+        var done = false
+        func walk(_ element: AXUIElement, depth: Int) {
+            guard !done, depth <= 6 else { return }
+            let role = stringAttr(element, kAXRoleAttribute)
+            if role == kAXTextAreaRole || role == kAXTextFieldRole {
+                let err = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFString)
+                if err == .success { done = true; return }
+            }
+            if let children = rawAttr(element, kAXChildrenAttribute) as? [AXUIElement] {
+                for child in children { walk(child, depth: depth + 1) }
+            }
+        }
+        walk(appElement, depth: 0)
+        return done
     }
 }

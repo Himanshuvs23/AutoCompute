@@ -119,18 +119,42 @@ class HeuristicDecider:
     def __init__(self) -> None:
         self._step = 0
 
+    def _text_area_point(self, observation: dict) -> tuple[float, float] | None:
+        w = float(observation.get("display_w_pt") or 0)
+        h = float(observation.get("display_h_pt") or 0)
+        if w <= 0 or h <= 0:
+            return None
+        for node in (observation.get("ax") or {}).get("nodes", []):
+            if node.get("role") in ("AXTextArea", "AXTextField") and node.get("bounds"):
+                b = node["bounds"]
+                cx = (b["x"] + min(b["width"] / 4, 80)) / w * 1000
+                cy = (b["y"] + min(b["height"], 60) / 2) / h * 1000
+                return cx, cy
+        return None
+
     def decide(self, observation: dict, goal: str, history: list[dict]) -> GuiAction:
-        self._step += 1
+        self._step = len(history) + 1
         app_match = re.search(r"open\s+(?:the\s+)?([A-Z][A-Za-z ]+?)(?:\s+and|\s*$|\.)", goal or "")
         app_name = app_match.group(1).strip() if app_match else (
             "Calculator" if "calcul" in (goal or "").lower() else "Notes")
+        _bundles = {"notes": "com.apple.Notes", "calculator": "com.apple.calculator",
+                    "finder": "com.apple.finder", "chrome": "com.google.Chrome",
+                    "safari": "com.apple.Safari", "terminal": "com.apple.Terminal"}
         text_match = re.search(r":\s*(.+)$", goal or "")
         text = text_match.group(1).strip() if text_match else "Hello from AutoCompute"
-        script = [
-            GuiAction(type="activate_app", app_name=app_name, label=f"Opening {app_name}"),
-            GuiAction(type="wait", seconds=1.0, label="Waiting for app"),
-            GuiAction(type="type", text=text, label="Typing text"),
-            GuiAction(type="done", reason="heuristic script complete"),
-        ]
-        idx = min(self._step - 1, len(script) - 1)
-        return script[idx]
+        done_types = [s.get("action", {}).get("type") for s in history]
+        if "activate_app" not in done_types:
+            return GuiAction(type="activate_app", app_name=app_name,
+                             bundle_id=_bundles.get(app_name.lower()), label=f"Opening {app_name}")
+        if "wait" not in done_types:
+            return GuiAction(type="wait", seconds=1.0, label="Waiting for app")
+        if (observation.get("active_app") or "").lower() != app_name.lower():
+            return GuiAction(type="activate_app", app_name=app_name,
+                             bundle_id=_bundles.get(app_name.lower()), label=f"Re-focusing {app_name}")
+        point = self._text_area_point(observation)
+        if point is not None and "click" not in done_types:
+            return GuiAction(type="click", x=point[0], y=point[1],
+                             label="Clicking into the text area")
+        if "type" not in done_types:
+            return GuiAction(type="type", text=text, label="Typing text")
+        return GuiAction(type="done", reason="heuristic script complete")

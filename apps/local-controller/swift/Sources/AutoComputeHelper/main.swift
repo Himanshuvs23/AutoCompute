@@ -125,6 +125,12 @@ final class HelperController: @unchecked Sendable {
                                  message: "\(error.localizedDescription)")
                 }
             }
+        case "set_text_value":
+            let setOk = AccessibilityService.setFirstEditableValue(str("text"))
+            respond(id: id, ok: true, result: ["set": setOk])
+        case "focus_text":
+            let focused = AccessibilityService.focusFirstEditable()
+            respond(id: id, ok: true, result: ["focused": focused])
         case "ax_tree":
             let maxNodes = Int(num("max_nodes")) > 0 ? Int(num("max_nodes")) : 150
             let maxDepth = Int(num("max_depth")) > 0 ? Int(num("max_depth")) : 5
@@ -157,6 +163,12 @@ final class HelperController: @unchecked Sendable {
                               steps: Int(num("steps")) > 0 ? Int(num("steps")) : 12)
             noteSynthetic(x: num("to_x"), y: num("to_y"))
             respond(id: id, ok: true, result: ["dragged": true])
+        case "click_and_type":
+            let typedClick = InputService.clickAndType(text: str("text"))
+            respond(id: id, ok: true, result: ["typed": typedClick])
+        case "type_into_frontmost":
+            let typedCount = InputService.focusAndType(str("text"))
+            respond(id: id, ok: true, result: ["typed": typedCount])
         case "type_text":
             let text = str("text")
             let typed = InputService.typeText(text)

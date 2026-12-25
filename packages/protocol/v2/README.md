@@ -24,6 +24,8 @@ Synthetic events are tagged `kCGEventSourceUserData = 0xA1A9E47`.
 | `mouse_click` | `{x,y,button?,double?,label?}` | `{clicked:true}` + `cursor` event |
 | `mouse_drag` | `{from_x,from_y,to_x,to_y,steps?}` | `{dragged:true}` |
 | `type_text` | `{text}` | `{typed:n}` |
+| `type_into_frontmost` | `{text}` | `{typed:n}` — atomic focus-first-editable + type (no focus stealing between calls) |
+| `focus_text` | — | `{focused:bool}` — AX-focus the first editable element |
 | `hotkey` | `{keys:[…]}` | `{pressed:[…]}` |
 | `scroll` | `{dx,dy}` | `{scrolled:true}` |
 | `annotate` | `{x,y,width,height,label?,color?,duration_ms?}` | `{shown:true}` |
