@@ -21,6 +21,8 @@ interface AutocomputeBridge {
   onCursor: (callback: (event: CursorEventLike) => void) => () => void;
   onVoice: (callback: (event: VoiceEventLike) => void) => () => void;
   storeLocalKey: (apiKey: string) => Promise<boolean>;
+  readLocalKey: () => Promise<string | null>;
+  runGuiGoal: (goal: string) => Promise<{ ok: boolean; error?: string }>;
   openPermissionSettings: (kind: string) => void;
 }
 

@@ -44,6 +44,10 @@ contextBridge.exposeInMainWorld("autocompute", {
    */
   storeLocalKey: (apiKey: string): Promise<boolean> =>
     ipcRenderer.invoke("byok:store-local", apiKey),
+  readLocalKey: (): Promise<string | null> => ipcRenderer.invoke("byok:read-local"),
+  /** Queue a GUI goal for the local controller (written to its goal file). */
+  runGuiGoal: (goal: string): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke("gui:run-goal", goal),
   /** Open the relevant macOS Privacy settings pane for onboarding. */
   openPermissionSettings: (kind: string) => ipcRenderer.send("permissions:open", kind),
 });

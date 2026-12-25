@@ -53,7 +53,8 @@ def build_decider(kind: str, client: SwiftHelperClient):
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="autocompute-controller")
-    parser.add_argument("--helper", default=default_helper_path(), help="path to AutoComputeHelper binary")
+    parser.add_argument("--helper", default=os.environ.get("AUTOCOMPUTE_SWIFT_HELPER") or default_helper_path(),
+                        help="path to AutoComputeHelper binary")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("ping")
     sub.add_parser("permissions")
@@ -61,7 +62,9 @@ def main(argv: list[str] | None = None) -> int:
     capture_cmd.add_argument("--out", default=None,
                                help="optional explicit save path (default: ephemeral, nothing is written)")
     run_cmd = sub.add_parser("run")
-    run_cmd.add_argument("--goal", required=True)
+    run_cmd.add_argument("--goal", default=None, help="task goal text")
+    run_cmd.add_argument("--goal-file", default=None,
+                         help="read the goal from this file instead (Electron writes it)")
     run_cmd.add_argument("--max-steps", type=int, default=25)
     run_cmd.add_argument("--decider", choices=["model", "heuristic"], default="model")
     run_cmd.add_argument("--dry-run", action="store_true", help="annotate intent but do not execute HID actions")
@@ -95,6 +98,13 @@ def main(argv: list[str] | None = None) -> int:
                     "ax_nodes": len(ax.get("nodes") or []),
                 }, indent=2))
             elif args.command == "run":
+                goal_text = args.goal
+                if args.goal_file:
+                    goal_text = Path(args.goal_file).expanduser().read_text(encoding="utf-8").strip()
+                if not goal_text:
+                    print(json.dumps({"error": "goal_required",
+                                      "message": "provide --goal or --goal-file"}), file=sys.stderr)
+                    return 1
                 decider = build_decider(args.decider, client)
 
                 def _terminal_confirmer(action, verdict) -> bool:
@@ -115,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
                         if event.get("type") == "talk_key" else None
                     )
                     print(json.dumps({"voice": "Ctrl+Space hold-to-talk armed (Parakeet)"}))
-                outcome = loop.run(args.goal)
+                outcome = loop.run(goal_text)
                 print(json.dumps({
                     "status": outcome["status"], "summary": outcome["summary"],
                     "steps": [{"type": s["action"]["type"], "label": s["action"].get("label"),

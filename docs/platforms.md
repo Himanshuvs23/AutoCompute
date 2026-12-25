@@ -39,3 +39,25 @@ GitHub Actions matrix (`.github/workflows/release.yml`):
 The Electron bundle embeds: UI (`dist/`), Python controller (PyInstaller
 onedir), and the platform native helper (Swift binary / .NET published
 helper) — all code-signed where certificates are configured.
+
+## Local-first bring-up (developer flow)
+
+1. Build the native helper: `swift build --package-path apps/local-controller/swift`
+   (Windows: `dotnet publish … -r win-x64/win-arm64`).
+2. Grant macOS Privacy permissions (Screen Recording, Accessibility;
+   Microphone/Speech for voice) to the helper/terminal/Electron binary.
+3. Freeze the Python controller (optional for dev):
+   `make controller-bundle` → `apps/local-controller/python/dist/autocompute-controller/`.
+4. Launch Electron (`npm --prefix apps/desktop-electron start`): it spawns
+   the controller (`--voice`), which spawns the Swift helper. Goals flow:
+   UI → `gui:run-goal` IPC → goal file in `userData` → controller loop.
+   BYOK keys flow: Settings → safeStorage (Keychain) → env handshake →
+   direct provider calls (never logged, never in argv).
+
+## Packaging checklist (release)
+
+- [ ] `swift build -c release` / `dotnet publish` helpers per target arch
+- [ ] PyInstaller onedir bundle under `resources/controller/`
+- [ ] electron-builder targets: mac `dmg+zip arm64`, win `nsis x64+arm64`
+- [ ] Code signing + notarization (macOS) / EV signing (Windows) via CI secrets
+- [ ] First-run permission onboarding screens (TCC deep links in Settings)

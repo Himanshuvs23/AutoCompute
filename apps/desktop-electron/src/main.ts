@@ -11,7 +11,7 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import {
@@ -51,17 +51,46 @@ function resolveSidecarPython(): string {
   return existsSync(venvPython) ? venvPython : "python3";
 }
 
+function resolveNativeHelper(): string | null {
+  const configured = process.env.AUTOCOMPUTE_SWIFT_HELPER;
+  if (configured && existsSync(configured)) return configured;
+  const candidates = [
+    path.join(repoRoot(), "apps", "local-controller", "swift", ".build", "release", "AutoComputeHelper"),
+    path.join(repoRoot(), "apps", "local-controller", "swift", ".build", "debug", "AutoComputeHelper"),
+    path.join(__dirname, "../native/AutoComputeHelper"),
+    path.join(process.resourcesPath ?? "", "native", "AutoComputeHelper"),
+  ];
+  return candidates.find((candidate) => candidate && existsSync(candidate)) ?? null;
+}
+
+function readCachedByokKey(): string | null {
+  try {
+    const cacheFile = path.join(app.getPath("userData"), "byok.local.enc");
+    if (!existsSync(cacheFile)) return null;
+    if (!safeStorage.isEncryptionAvailable()) return null;
+    const decrypted = safeStorage.decryptString(readFileSync(cacheFile));
+    return decrypted && decrypted.length > 0 ? decrypted : null;
+  } catch {
+    return null;
+  }
+}
+
 function spawnSidecar(): void {
   if (sidecar) return;
   const python = resolveSidecarPython();
   const controllerPath = path.join(repoRoot(), "apps", "local-controller", "python");
   const protocolPath = path.join(repoRoot(), "packages", "protocol", "python");
+  const helperPath = resolveNativeHelper();
+  const cachedKey = readCachedByokKey();
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    ...(helperPath ? { AUTOCOMPUTE_SWIFT_HELPER: helperPath } : {}),
+    ...(cachedKey && !process.env.AUTOCOMPUTE_BYOK_API_KEY ? { AUTOCOMPUTE_BYOK_API_KEY: cachedKey } : {}),
     PYTHONPATH: `${controllerPath}:${protocolPath}${process.env.PYTHONPATH ? `:${process.env.PYTHONPATH}` : ""}`,
     AUTOCOMPUTE_WORKSPACE: process.env.AUTOCOMPUTE_WORKSPACE ?? path.join(app.getPath("home"), "AIWorkspace"),
   };
-  sidecar = spawn(python, ["-m", "autocompute_controller.main", "run", "--goal", "", "--decider", "heuristic"], {
+  const goalFile = path.join(app.getPath("userData"), "current-goal.txt");
+  sidecar = spawn(python, ["-m", "autocompute_controller.main", "run", "--goal-file", goalFile, "--decider", "heuristic", "--voice"], {
     cwd: repoRoot(),
     env,
     stdio: ["pipe", "pipe", "inherit"],
@@ -318,6 +347,14 @@ app.whenReady().then(() => {
       return false;
     }
   });
+  ipcMain.handle("byok:read-local", () => readCachedByokKey());
+  ipcMain.handle("gui:run-goal", (_event, goal: string) => {
+    const text = String(goal ?? "").trim();
+    if (!text) return { ok: false, error: "goal_required" };
+    writeFileSync(path.join(app.getPath("userData"), "current-goal.txt"), text);
+    if (!sidecar) spawnSidecar();
+    return { ok: true };
+  });
   ipcMain.on("permissions:open", (_event, kind: string) => {
     const panes: Record<string, string> = {
       screen: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
@@ -330,8 +367,10 @@ app.whenReady().then(() => {
   createTray();
   registerShortcuts();
 
-  // The sidecar needs a cloud JWT; in UI-only dev mode it stays unspawned.
-  if (process.env.AUTOCOMPUTE_TOKEN || process.env.AUTOCOMPUTE_SIDECAR === "1") {
+  // Local-first: spawn the controller whenever the native helper exists
+  // (or explicitly forced). A cloud JWT is only needed for sync features.
+  if (resolveNativeHelper() || process.env.AUTOCOMPUTE_SIDECAR === "1") {
+    writeFileSync(path.join(app.getPath("userData"), "current-goal.txt"), "open Notes and type: hello from AutoCompute");
     spawnSidecar();
   }
 
