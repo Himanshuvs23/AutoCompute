@@ -32,6 +32,7 @@ Synthetic events are tagged `kCGEventSourceUserData = 0xA1A9E47`.
 | `keychain_get` | `{account}` | `{found:bool,secret?}` (local pipe only) |
 | `keychain_delete` | `{account}` | `{deleted:bool}` |
 | `secure_confirm` | `{reason}` | `{approved:bool}` via Touch ID / device auth |
+| `trash` | `{path}` | `{trashed:true}` — moves to Trash (recoverable); permanent delete does not exist in this protocol |
 
 ## Events (Swift → Python/Electron)
 

@@ -186,6 +186,25 @@ public sealed class HelperController
                 case "keychain_delete":
                     Respond(id, true, new JsonObject { ["deleted"] = SecurityService.KeychainDelete(Str(args, "account")) });
                     break;
+                case "trash":
+                {
+                    string trashPath = Str(args, "path");
+                    try
+                    {
+                        // Trash-only deletion via the Recycle Bin (recoverable).
+                        // Permanent delete intentionally does not exist here.
+                        Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(
+                            trashPath,
+                            Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                            Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+                        Respond(id, true, new JsonObject { ["trashed"] = true, ["path"] = trashPath });
+                    }
+                    catch (Exception ex)
+                    {
+                        Respond(id, false, null, "internal_error", $"trash failed: {ex.Message}");
+                    }
+                    break;
+                }
                 case "secure_confirm":
                 {
                     string reason = Str(args, "reason");

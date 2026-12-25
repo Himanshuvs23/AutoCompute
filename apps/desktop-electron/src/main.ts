@@ -3,7 +3,7 @@
  *
  * Responsibilities:
  * - Main app window (React UI) + transparent always-on-top Takeover Plane.
- * - Spawn/supervise the Python macOS sidecar daemon (local-daemon).
+ * - Spawn/supervise the Python GUI controller (apps/local-controller/python).
  * - Hardware takeover signals: plane hover (renderer IPC), plane click,
  *   global panic hotkey (Cmd/Ctrl+Shift+Space) and Esc double-tap. All of
  *   them write a JSON line to the sidecar's stdin, which trips the daemon's
@@ -54,14 +54,14 @@ function resolveSidecarPython(): string {
 function spawnSidecar(): void {
   if (sidecar) return;
   const python = resolveSidecarPython();
-  const daemonPath = path.join(repoRoot(), "apps", "local-daemon");
+  const controllerPath = path.join(repoRoot(), "apps", "local-controller", "python");
   const protocolPath = path.join(repoRoot(), "packages", "protocol", "python");
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    PYTHONPATH: `${daemonPath}:${protocolPath}${process.env.PYTHONPATH ? `:${process.env.PYTHONPATH}` : ""}`,
+    PYTHONPATH: `${controllerPath}:${protocolPath}${process.env.PYTHONPATH ? `:${process.env.PYTHONPATH}` : ""}`,
     AUTOCOMPUTE_WORKSPACE: process.env.AUTOCOMPUTE_WORKSPACE ?? path.join(app.getPath("home"), "AIWorkspace"),
   };
-  sidecar = spawn(python, ["-m", "autocompute_daemon.main"], {
+  sidecar = spawn(python, ["-m", "autocompute_controller.main", "run", "--goal", "", "--decider", "heuristic"], {
     cwd: repoRoot(),
     env,
     stdio: ["pipe", "pipe", "inherit"],

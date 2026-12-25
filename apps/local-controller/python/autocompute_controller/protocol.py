@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 ActionType = Literal[
     "move", "click", "double_click", "right_click", "drag", "type",
-    "hotkey", "scroll", "activate_app", "wait", "done", "fail",
+    "hotkey", "scroll", "activate_app", "move_to_trash", "wait", "done", "fail",
 ]
 
 
@@ -27,6 +27,7 @@ class GuiAction(BaseModel):
     text: str | None = None
     keys: list[str] = Field(default_factory=list)
     app_name: str | None = None
+    path: str | None = None
     bundle_id: str | None = None
     dx: int = 0
     dy: int = 0

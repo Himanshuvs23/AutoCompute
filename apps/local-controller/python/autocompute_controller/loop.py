@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import queue as queue_module
 import time
 
 from autocompute_controller.policy import check_action, detect_injection, is_financial_context
@@ -35,6 +36,10 @@ class GuiLoop:
         # None means deny-by-default: consequential steps never auto-run.
         self.confirmer = confirmer
         self.max_seconds = max_seconds
+        # Voice steering: transcripts pushed here (adapter threads feed
+        # these) are consumed at the top of each step as guidance.
+        self.steering: queue_module.Queue[str] = queue_module.Queue()
+        self.voice_stop_requested = False
 
     # -- observation ---------------------------------------------------------
     def observe(self) -> dict:
@@ -56,6 +61,25 @@ class GuiLoop:
                 bool(node.get("secure")) for node in (ax.get("nodes") or [])
             ),
         }
+
+    def push_steering(self, transcript: str) -> None:
+        """Feed a (partial or final) dictation transcript from any thread."""
+        text = (transcript or "").strip()
+        if not text:
+            return
+        if text.lower().rstrip(".! ") in {"stop", "pause", "take control", "takeover"}:
+            self.voice_stop_requested = True
+            return
+        self.steering.put(text)
+
+    def _drain_steering(self) -> str:
+        items: list[str] = []
+        while True:
+            try:
+                items.append(self.steering.get_nowait())
+            except queue_module.Empty:
+                break
+        return " ".join(items[-3:])[-500:] if items else ""
 
     def _takeover_pending(self) -> bool:
         events = getattr(self.client, "events", None)
@@ -112,6 +136,8 @@ class GuiLoop:
             self.client.request("hotkey", {"keys": action.keys}, timeout=10)
         elif t == "scroll":
             self.client.request("scroll", {"dx": action.dx, "dy": action.dy}, timeout=10)
+        elif t == "move_to_trash":
+            self.client.request("trash", {"path": action.path or ""}, timeout=20)
         elif t == "activate_app":
             self.client.request("activate_app", {"name": action.app_name, "bundle_id": action.bundle_id}, timeout=15)
         elif t == "wait":
@@ -126,9 +152,10 @@ class GuiLoop:
             if time.monotonic() - started_at > self.max_seconds:
                 return {"status": "failed", "steps": steps,
                         "summary": f"Execution budget exceeded ({self.max_seconds:.0f}s)."}
-            if self._takeover_pending():
+            if self.voice_stop_requested or self._takeover_pending():
                 return {"status": "paused_human_takeover", "steps": steps,
-                        "summary": "Human took control; loop paused before acting."}
+                        "summary": "Human took control (voice or physical input); loop paused before acting."}
+            _guidance = self._drain_steering()
             obs = self.observe()
             _screen_text = " ".join([
                 obs.get("window_title", ""), obs.get("active_app", ""),
@@ -141,7 +168,8 @@ class GuiLoop:
             if obs["blocked_sensitive_app"]:
                 return {"status": "failed", "steps": steps,
                         "summary": "Sensitive app on screen — refusing to observe or act."}
-            action = self.decider.decide(obs, goal, steps)
+            _effective_goal = f"{goal}\n[voice steering] User just said: {_guidance}" if _guidance else goal
+            action = self.decider.decide(obs, _effective_goal, steps)
             _action_key = hashlib.sha256(
                 json.dumps(action.model_dump(), sort_keys=True, default=str).encode()
             ).hexdigest()[:12]

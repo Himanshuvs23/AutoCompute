@@ -2,7 +2,7 @@
 
 from app.main import is_voice_stop
 from app.security.policy import classify_action
-from autocompute_daemon.audio import classify_voice
+from autocompute_controller.audio import classify_voice
 from autocompute_protocol.messages import ActionType, RiskTier
 
 

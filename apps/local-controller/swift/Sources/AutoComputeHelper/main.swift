@@ -18,6 +18,8 @@ final class HelperController: @unchecked Sendable {
     let annotator = Annotator()
     var lastSynthetic: (x: Double, y: Double)?
     private var grabEmitted = false
+    /// Hold-to-talk: (ctrlDown, spaceDown) fed from key events in the tap.
+    var onTalkKey: ((Bool, Bool) -> Void)?
 
     func emit(_ object: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: object, options: []),
@@ -46,6 +48,16 @@ final class HelperController: @unchecked Sendable {
     }
 
     func handleTap(type: CGEventType, event: CGEvent) {
+        // Ctrl+Space hold detection (virtual keycode 49 = Space)
+        if type == .keyDown || type == .keyUp {
+            let keycode = event.getIntegerValueField(.keyboardEventKeycode)
+            if keycode == 49 {
+                let flags = event.flags
+                let ctrl = flags.contains(.maskControl)
+                onTalkKey?(ctrl, type == .keyDown)
+                emit(["type": "talk_key", "ctrl": ctrl, "space_down": type == .keyDown])
+            }
+        }
         let tag = event.getIntegerValueField(.eventSourceUserData)
         let loc = event.location
         if tag == AGENT_TAG {
@@ -53,6 +65,8 @@ final class HelperController: @unchecked Sendable {
             return
         }
         switch type {
+        case .keyDown, .keyUp:
+            break  // talk-key handled above; physical keys still take over below via default path
         case .mouseMoved:
             if loc.y < 8 {
                 emit(["type": "takeover", "reason": "hover_plane", "x": loc.x, "y": loc.y])
@@ -67,7 +81,9 @@ final class HelperController: @unchecked Sendable {
         case .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel:
             emit(["type": "takeover", "reason": "physical_mouse", "x": loc.x, "y": loc.y])
         case .keyDown:
-            emit(["type": "takeover", "reason": "physical_keyboard", "x": loc.x, "y": loc.y])
+            if event.getIntegerValueField(.keyboardEventKeycode) != 49 {
+                emit(["type": "takeover", "reason": "physical_keyboard", "x": loc.x, "y": loc.y])
+            }
         default:
             break
         }
@@ -173,6 +189,16 @@ final class HelperController: @unchecked Sendable {
         case "keychain_delete":
             let deleted = SecurityService.keychainDelete(account: str("account"))
             respond(id: id, ok: true, result: ["deleted": deleted])
+        case "trash":
+            let trashedPath = str("path")
+            let url = URL(fileURLWithPath: (trashedPath as NSString).expandingTildeInPath)
+            do {
+                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                respond(id: id, ok: true, result: ["trashed": true, "path": trashedPath])
+            } catch {
+                respond(id: id, ok: false, error: "internal_error",
+                        message: "trash failed: \(error.localizedDescription)")
+            }
         case "secure_confirm":
             let approved = SecurityService.confirmTouchID(reason: str("reason").isEmpty ? "AutoCompute needs your confirmation" : str("reason"))
             respond(id: id, ok: true, result: ["approved": approved])
@@ -190,7 +216,7 @@ func installTakeoverTap() {
         return Unmanaged.passUnretained(event)
     }
     var mask: CGEventMask = 0
-    for t in [CGEventType.mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .keyDown, .scrollWheel] {
+    for t in [CGEventType.mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .keyDown, .keyUp, .scrollWheel] {
         mask |= CGEventMask(UInt64(1) << UInt64(t.rawValue))
     }
     guard let tap = CGEvent.tapCreate(

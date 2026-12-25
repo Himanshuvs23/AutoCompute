@@ -2,10 +2,10 @@
 
 import pytest
 
-from autocompute_daemon.audio.hold import HoldToTalkDetector
-from autocompute_daemon.audio.parakeet import ParakeetTranscriber
-from autocompute_daemon.audio.recorder import AudioRecorder
-from autocompute_daemon.audio.tts import prepare_text, speak
+from autocompute_controller.audio.hold import HoldToTalkDetector
+from autocompute_controller.audio.parakeet import ParakeetTranscriber
+from autocompute_controller.audio.recorder import AudioRecorder
+from autocompute_controller.audio.tts import prepare_text, speak
 
 
 def test_candidate_then_confirm_after_300ms():

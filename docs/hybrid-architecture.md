@@ -75,3 +75,15 @@ payloads. A frame lives only in memory for one step's decision
 change-detection hash and textual step metadata persist. Debug capture to
 a file requires an explicit `--out` in the controller CLI. See
 `docs/platforms.md` for the full storage policy and platform matrix.
+
+
+## Implementation status (2026-12-18)
+- Swift helper + C# helper (protocol parity), Python GUI loop with
+  annotate→act→verify, BYOK-direct model calls, local policy gate.
+- Voice steering: Ctrl+Space hold (300 ms confirm) in the Swift tap →
+  Parakeet partials/finals pushed into the running loop; spoken "stop"
+  pauses instantly. Electron voice pill + cursor overlays live.
+- Trash command in both helpers (permanent delete does not exist);
+  move_to_trash is Tier-2 (confirmer) in the local loop.
+- Legacy `apps/local-daemon` deleted; Electron spawns the controller.
+- Remaining: live-display GUI evals opt-in, signed/notarized releases.

@@ -97,6 +97,8 @@ def check_action(
             return PolicyVerdict(False, 3, "destructive_hotkey")
 
     # Tier 2 — consequential steps need the human (confirmer decides)
+    if action_type == "move_to_trash":
+        return PolicyVerdict(False, 2, "trash_move_requires_confirmation", requires_approval=True)
     if financial_context and action_type in {"click", "double_click", "right_click", "type", "hotkey", "drag"}:
         return PolicyVerdict(False, 2, "financial_requires_user_execution", requires_approval=True)
 

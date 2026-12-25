@@ -13,7 +13,7 @@ import os
 import subprocess
 import sys
 
-from autocompute_daemon.perception import redact_text
+from autocompute_controller.redaction import redact_text
 
 log = logging.getLogger("autocompute.daemon.tts")
 

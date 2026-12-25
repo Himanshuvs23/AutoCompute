@@ -65,6 +65,8 @@ def main(argv: list[str] | None = None) -> int:
     run_cmd.add_argument("--max-steps", type=int, default=25)
     run_cmd.add_argument("--decider", choices=["model", "heuristic"], default="model")
     run_cmd.add_argument("--dry-run", action="store_true", help="annotate intent but do not execute HID actions")
+    run_cmd.add_argument("--voice", action="store_true",
+                         help="enable Ctrl+Space hold-to-talk voice steering (Parakeet)")
     run_cmd.add_argument("--interactive-confirm", action="store_true",
                          help="prompt on the terminal before Tier-2 (financial/consequential) actions")
     args = parser.parse_args(argv)
@@ -104,6 +106,15 @@ def main(argv: list[str] | None = None) -> int:
                     client, decider, max_steps=args.max_steps, execute=not args.dry_run,
                     confirmer=_terminal_confirmer if args.interactive_confirm else None,
                 )
+                if args.voice:
+                    from autocompute_controller.voice_adapter import VoiceSteeringAdapter
+
+                    adapter = VoiceSteeringAdapter(loop)
+                    client.on_event = lambda event: (
+                        adapter.on_talk_key(bool(event.get("ctrl")), bool(event.get("space_down")))
+                        if event.get("type") == "talk_key" else None
+                    )
+                    print(json.dumps({"voice": "Ctrl+Space hold-to-talk armed (Parakeet)"}))
                 outcome = loop.run(args.goal)
                 print(json.dumps({
                     "status": outcome["status"], "summary": outcome["summary"],

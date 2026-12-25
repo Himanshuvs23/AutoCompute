@@ -20,9 +20,9 @@ jobs:
           cache: pip
       - name: Install (protocol + api + daemon)
         run: |
-          pip install -e ./packages/protocol/python -e "./services/api[dev]" -e "./apps/local-daemon[dev]"
+          pip install -e ./packages/protocol/python -e "./services/api[dev]" -e "./apps/local-controller/python[dev]" -e "./apps/local-daemon[dev]"
       - name: Lint (ruff)
-        run: ruff check services/api apps/local-daemon evals packages/protocol/python
+        run: ruff check services/api apps/local-controller/python evals packages/protocol/python
       - name: Tests + security/task evals
         run: pytest -q
 
@@ -57,3 +57,11 @@ jobs:
           cache-dependency-path: apps/desktop-electron/package-lock.json
       - run: npm ci --prefix apps/desktop-electron --ignore-scripts
       - run: npm run typecheck --prefix apps/desktop-electron
+
+
+  swift-helper:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build AutoComputeHelper (macOS 15+, arm64)
+        run: swift build --package-path apps/local-controller/swift -c release

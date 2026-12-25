@@ -226,3 +226,53 @@ def test_loop_deadline_budget():
     assert outcome["status"] in {"completed", "failed"}
     if outcome["status"] == "failed":
         assert "budget" in outcome["summary"]
+
+
+class _SteeringDecider:
+    def __init__(self) -> None:
+        self.goals: list[str] = []
+
+    def decide(self, observation, goal, history):
+        self.goals.append(goal)
+        if len(self.goals) == 1:
+            return GuiAction(type="wait", seconds=0.01, label="Waiting")
+        return GuiAction(type="done", reason="steered done")
+
+
+def test_voice_steering_injected_into_next_step():
+    client = _loop_client()
+    decider = _SteeringDecider()
+    loop = GuiLoop(client, decider, max_steps=5)
+    loop.push_steering("actually open Notes instead")
+    outcome = loop.run("open Calculator")
+    assert outcome["status"] == "completed"
+    assert any("voice steering" in g and "actually open Notes" in g for g in decider.goals)
+
+
+def test_voice_stop_pauses_loop():
+    client = _loop_client()
+    loop = GuiLoop(client, _SteeringDecider(), max_steps=5)
+    loop.push_steering("stop")
+    outcome = loop.run("open Calculator")
+    assert outcome["status"] == "paused_human_takeover"
+
+
+def test_trash_action_requires_confirmer():
+    from autocompute_controller.protocol import GuiAction as GA
+
+    class TrashDecider:
+        def decide(self, observation, goal, history):
+            if not history:
+                return GA(type="move_to_trash", path="~/AIWorkspace/junk.txt", label="Moving junk to Trash")
+            return GA(type="done", reason="trashed")
+
+    client = _loop_client()
+    denied = GuiLoop(client, TrashDecider(), max_steps=3).run("clean up junk")
+    assert denied["status"] == "blocked_approval_required"
+    assert "trash" not in client.calls
+
+    client2 = _loop_client()
+    allowed = GuiLoop(client2, TrashDecider(), max_steps=3,
+                      confirmer=lambda action, verdict: True).run("clean up junk")
+    assert allowed["status"] == "completed"
+    assert "trash" in client2.calls

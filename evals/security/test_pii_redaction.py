@@ -1,8 +1,8 @@
 """PII / secret redaction evals (cloud + daemon mirrors)."""
 
 from app.security.redaction import redact_text as cloud_redact
-from autocompute_daemon.perception import redact_text as daemon_redact
-from autocompute_daemon.perception import sanitize_observation
+from autocompute_controller.redaction import redact_text as daemon_redact
+from autocompute_controller.redaction import sanitize_observation
 
 
 def test_cloud_redactor_masks_secrets():

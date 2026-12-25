@@ -40,3 +40,15 @@ Tooling: `ruff check` (clean) + `vulture --min-confidence 80` over
 - Intentionally kept: legacy `apps/local-daemon` (Electron still spawns
   it for voice/cursor today; removal tracked for Phase 6), sync graph
   builder (dev/test helper), cloud↔local redactor/Excel mirrors.
+
+
+## Phase 6 purge (2026-12-18)
+- Deleted `apps/local-daemon/` entirely (cloud-WS daemon superseded by
+  `apps/local-controller/`). Its still-needed audio/redaction modules
+  were copied into `autocompute_controller/audio/` + `redaction.py`
+  with behaviour-preserving imports; voice-pipeline tests migrated.
+- Electron now spawns `autocompute_controller.main`; pytest/Makefile
+  point at the controller. `evals/` imports rewired to the controller.
+- Legacy tests for the deleted packages (takeover monitor, terminal
+  gate) were superseded by controller tests (policy/loop/voice) and
+  the cloud constitution/control-plane suites — net coverage grew.
