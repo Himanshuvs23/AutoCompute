@@ -8,8 +8,10 @@
       html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
       /* The plane is the top 8px of the screen plus this pill.
          Hovering either instantly yields control to the human. */
-      #plane { position: fixed; inset: 0 0 auto 0; height: 8px; background: rgba(37, 99, 235, 0.55); }
+      #plane { position: fixed; inset: 0 0 auto 0; height: 8px; background: rgba(37, 99, 235, 0.55); opacity: 0; transition: opacity 0.25s ease; }
+      #plane.on, #pill.on { opacity: 1; }
       #pill {
+        opacity: 0; transition: opacity 0.25s ease;
         position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
         background: rgba(15, 23, 42, 0.92); color: #e6edf7;
         border: 1px solid rgba(37, 99, 235, 0.8); border-radius: 999px;
@@ -32,6 +34,15 @@
       });
       document.getElementById("pill").addEventListener("mouseenter", () => {
         window.autocompute?.hoverTakeoverPlane();
+      });
+      window.autocompute?.onTask?.((task) => {
+        const active = task.status === "running" || task.status === "waiting_approval";
+        document.getElementById("plane").classList.toggle("on", active);
+        document.getElementById("pill").classList.toggle("on", active);
+      });
+      window.autocompute?.onCursor?.(() => {
+        document.getElementById("plane").classList.add("on");
+        document.getElementById("pill").classList.add("on");
       });
       document.getElementById("pill").addEventListener("click", () => {
         window.autocompute?.clickTakeoverPlane();

@@ -56,6 +56,35 @@ function forwardTalkKey(ctrl: boolean, spaceDown: boolean): void {
   } catch { /* sidecar absent in UI-only dev mode */ }
 }
 let quitting = false;
+let taskActive = false;
+let lastTaskPayload: Record<string, unknown> | null = null;
+
+function setTaskActive(active: boolean, payload: Record<string, unknown> | null = null): void {
+  taskActive = active;
+  lastTaskPayload = payload;
+  for (const win of [planeWindow, cursorWindow, voicePillWindow]) {
+    if (!win || win.isDestroyed()) continue;
+    // Overlays are only visible while a task is actually assigned/running.
+    if (win === voicePillWindow) {
+      if (active) win.showInactive(); else win.hide();
+    } else if (active) {
+      win.showInactive();
+    } else {
+      win.hide();
+    }
+    if (payload) win.webContents.send("autocompute:task", payload);
+  }
+}
+
+function lockZoom(win: BrowserWindow): void {
+  win.webContents.on("did-finish-load", () => {
+    win.webContents.setZoomFactor(1);
+    win.webContents.setVisualZoomLevelLimits(1, 1);
+  });
+  win.webContents.on("zoom-changed", () => {
+    win.webContents.setZoomFactor(1);
+  });
+}
 let sidecarRestarts = 0;
 let sidecarRespawnTimer: ReturnType<typeof setTimeout> | null = null;
 let tray: Tray | null = null;
@@ -133,6 +162,7 @@ function spawnSidecar(): void {
         const event = JSON.parse(trimmed) as Record<string, unknown>;
         sidecarRestarts = 0; // healthy sign of life
         if (event.type === "cursor_event") {
+          if (!taskActive) setTaskActive(true, { status: "running", goal: String(event.label ?? "") });
           const payload = { x: Number(event.x ?? 0), y: Number(event.y ?? 0),
                             label: String(event.label ?? "AI"), state: String(event.state ?? "acting") };
           mainWindow?.webContents.send("autocompute:cursor", payload);
@@ -146,11 +176,18 @@ function spawnSidecar(): void {
             const state = event as { recording?: boolean; pending?: boolean };
             if (state.recording || state.pending) {
               if (voicePillHideTimer) clearTimeout(voicePillHideTimer);
-              voicePillWindow?.showInactive();
+              voicePillWindow?.showInactive();  // dictation pill shows for voice alone
+            } else if (!taskActive) {
+              if (voicePillHideTimer) clearTimeout(voicePillHideTimer);
+              voicePillHideTimer = setTimeout(() => voicePillWindow?.hide(), 1800);
             }
           } else if (event.type === "voice_final") {
-            if (voicePillHideTimer) clearTimeout(voicePillHideTimer);
-            voicePillHideTimer = setTimeout(() => voicePillWindow?.hide(), 1800);
+            const text = String(event.transcript ?? "").trim();
+            if (text) setTaskActive(true, { status: "running", goal: text });
+            else if (voicePillHideTimer) clearTimeout(voicePillHideTimer);
+            if (!taskActive && text === "") {
+              voicePillHideTimer = setTimeout(() => voicePillWindow?.hide(), 1800);
+            }
           }
         }
       } catch {
@@ -162,6 +199,7 @@ function spawnSidecar(): void {
   sidecar.on("exit", (code) => {
     process.stderr.write(`[autocompute] python sidecar exited (${code})\n`);
     sidecar = null;
+    setTaskActive(false, { status: "completed" });
     if (!quitting && process.env.AUTOCOMPUTE_NO_SIDECAR !== "1" && sidecarRestarts < 10) {
       sidecarRestarts += 1;
       sidecarRespawnTimer = setTimeout(() => spawnSidecar(), 2000);
@@ -225,14 +263,16 @@ function createTakeoverPlane(): BrowserWindow {
     resizable: false,
     movable: false,
     alwaysOnTop: true,
-    show: true,
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      zoomFactor: 1,
     },
   });
+  lockZoom(win);
   win.setAlwaysOnTop(true, "screen-saver");
   // Clicks pass through to the app beneath, but mousemove is forwarded to
   // the plane renderer so hover detection still fires within milliseconds.
@@ -315,14 +355,16 @@ function createCursorWindow(): BrowserWindow {
     resizable: false,
     movable: false,
     alwaysOnTop: true,
-    show: true,
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      zoomFactor: 1,
     },
   });
+  lockZoom(win);
   win.setAlwaysOnTop(true, "screen-saver");
   win.setIgnoreMouseEvents(true, { forward: true });
   void win.loadFile(path.join(__dirname, "../src/cursor.html"));
@@ -378,6 +420,7 @@ app.whenReady().then(() => {
     const text = String(goal ?? "").trim();
     if (!text) return;
     writeFileSync(path.join(app.getPath("userData"), "current-goal.txt"), text);
+    setTaskActive(true, { status: "running", goal: text });
     if (!sidecar) spawnSidecar();
     mainWindow?.webContents.send("autocompute:voice", { type: "voice_final", transcript: text });
   });
@@ -428,6 +471,7 @@ app.whenReady().then(() => {
     const text = String(goal ?? "").trim();
     if (!text) return { ok: false, error: "goal_required" };
     writeFileSync(path.join(app.getPath("userData"), "current-goal.txt"), text);
+    setTaskActive(true, { status: "running", goal: text });
     if (!sidecar) spawnSidecar();
     return { ok: true };
   });

@@ -5,11 +5,12 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; img-src 'self' data:" />
     <title>AutoCompute Agent Cursor</title>
     <style>
-      html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+      html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; zoom: 1; }
       /* AI cursor matches the human default pointer size (~24px logical);
          it is shown ONLY while the AI is acting. */
       #cursor {
         position: fixed; left: 0; top: 0; width: 24px; height: 24px;
+        max-width: 24px; max-height: 24px; overflow: hidden;
         pointer-events: none; opacity: 0;
         transition: opacity 0.25s ease;
         will-change: transform;
@@ -17,7 +18,8 @@
       }
       #cursor.visible { opacity: 1; }
       #cursor img {
-        width: 24px; height: 24px; display: block;
+        width: 24px; height: 24px; max-width: 24px; max-height: 24px;
+        object-fit: contain; display: block;
         /* state tinting without another asset: hue shifts per state */
         transition: filter 0.2s ease;
       }
@@ -61,6 +63,12 @@
       }
       requestAnimationFrame(tick);
 
+      window.autocompute?.onTask?.((task) => {
+        if (task.status !== "running" && task.status !== "waiting_approval") {
+          el.classList.remove("visible");
+          clearTimeout(hideTimer);
+        }
+      });
       window.autocompute?.onTakeover(() => {
         el.classList.remove("visible");
         el.dataset.state = "human_takeover";
