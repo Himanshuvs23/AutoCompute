@@ -192,7 +192,11 @@ final class HelperController: @unchecked Sendable {
             noteActivity()
             let x = num("x"), y = num("y")
             noteSynthetic(x: x, y: y)
-            InputService.move(x: x, y: y)
+            if (args["smooth"] as? Bool) ?? false {
+                InputService.moveSmooth(x: x, y: y)
+            } else {
+                InputService.move(x: x, y: y)
+            }
             emit(["type": "cursor", "x": x, "y": y, "label": str("label"), "state": "acting"])
             respond(id: id, ok: true, result: ["moved": true])
         case "mouse_click":

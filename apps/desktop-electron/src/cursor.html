@@ -72,7 +72,11 @@
           ripple.classList.add("ping");
         }
         clearTimeout(hideTimer);
-        hideTimer = setTimeout(() => el.classList.remove("visible"), 4000);
+        if (event.state === "acting") {
+          el.classList.add("visible");  // stays visible throughout active work
+        } else {
+          hideTimer = setTimeout(() => el.classList.remove("visible"), 4000);
+        }
       });
     </script>
   </body>

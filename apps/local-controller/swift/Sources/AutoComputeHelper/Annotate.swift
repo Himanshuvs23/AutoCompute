@@ -1,6 +1,9 @@
 import AppKit
 import Foundation
 
+/// DEPRECATED: on-screen annotation markers were removed (the agent
+/// cursor gliding to the target shows intent; markers read as bugs).
+/// Kept only for manual `annotate` debugging commands.
 /// Annotation overlay: draws the agent's intended target (highlight box +
 /// label) on top of the screen so the human sees intent before the click.
 /// All window work is main-actor isolated; callers use the nonisolated

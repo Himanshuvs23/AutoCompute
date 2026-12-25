@@ -22,6 +22,24 @@ enum InputService {
         post(event)
     }
 
+    /// Smooth human-like glide from the current cursor position to (x, y):
+    /// eased interpolation at ~60 Hz. Used before clicks/typing so the
+    /// motion reads as deliberate control, never a teleport to a marker.
+    static func moveSmooth(x: Double, y: Double) {
+        let current = CGEvent(source: nil)?.location ?? CGPoint(x: x, y: y)
+        let dx = x - current.x
+        let dy = y - current.y
+        let distance = (dx * dx + dy * dy).squareRoot()
+        if distance < 1 { return }
+        let steps = max(6, min(36, Int(distance / 18)))
+        for i in 1...steps {
+            let raw = Double(i) / Double(steps)
+            let eased = raw * raw * (3 - 2 * raw)  // smoothstep
+            move(x: current.x + dx * eased, y: current.y + dy * eased)
+            Thread.sleep(forTimeInterval: 0.016)
+        }
+    }
+
     static func click(x: Double, y: Double, rightButton: Bool, double: Bool) {
         let point = CGPoint(x: x, y: y)
         let button: CGMouseButton = rightButton ? .right : .left
@@ -97,6 +115,10 @@ enum InputService {
     static func typeText(_ text: String) -> Int {
         var count = 0
         for ch in text {
+            // Human-like pacing: ~35-70ms between chars (deterministic
+            // pseudo-variation, no randomness), spaces slightly faster.
+            let pause: TimeInterval = (ch == " ") ? 0.02 : 0.035 + 0.008 * Double(count % 5)
+            defer { Thread.sleep(forTimeInterval: pause) }
             if ch == "\n" || ch == "\r" {
                 for keyDown in [true, false] {
                     if let event = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: keyDown) {

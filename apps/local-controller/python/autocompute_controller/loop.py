@@ -1,4 +1,4 @@
-"""GUI control loop: observe → decide → annotate → policy → act → verify.
+"""GUI control loop: observe → decide → policy → glide → act → verify.
 
 Deliberately a plain synchronous orchestrator in this slice; each phase is
 a single function so it lifts directly into a LangGraph StateGraph
@@ -30,7 +30,7 @@ class GuiLoop:
         self.client = client
         self.decider = decider
         self.max_steps = max_steps
-        self.annotate_enabled = annotate
+        self.annotate_enabled = annotate  # legacy flag; on-screen markers are removed
         self.execute_enabled = execute
         # Optional callable(action, verdict) -> bool for Tier-2 steps.
         # None means deny-by-default: consequential steps never auto-run.
@@ -99,20 +99,22 @@ class GuiLoop:
     def _points(self, action: GuiAction, obs: dict) -> tuple[float, float]:
         return normalised_to_points(action.x or 0, action.y or 0, obs["display_w_pt"], obs["display_h_pt"])
 
-    def _annotate(self, action: GuiAction, obs: dict) -> None:
-        if not self.annotate_enabled or action.x is None or action.y is None:
-            return
-        if action.type not in {"click", "double_click", "right_click", "drag"}:
-            return  # typing/hotkeys/scroll get no screen marker
-        if obs["display_w_pt"] <= 0:
+    def _glide_to(self, action: GuiAction, obs: dict) -> None:
+        """Smoothly move the visible agent cursor to the action target.
+
+        The helper interpolates mouse motion (~60Hz easing), so the user
+        sees a human-like glide — never a jump to a marker.
+        """
+        if action.x is None or action.y is None or obs["display_w_pt"] <= 0:
             return
         x, y = self._points(action, obs)
-        self.client.request("annotate", {
-            "x": max(0.0, x - 80), "y": max(0.0, y - 40),
-            "width": 160, "height": 80,
-            "label": action.label or action.reason or action.type,
-            "color": "green", "duration_ms": 300,  # static one-shot marker; cursor never follows it
-        }, timeout=10)
+        try:
+            self.client.request("mouse_move", {"x": x, "y": y, "label": "", "smooth": True}, timeout=10)
+        except Exception:  # noqa: BLE001 - older helpers: direct move
+            try:
+                self.client.request("mouse_move", {"x": x, "y": y, "label": ""}, timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _execute(self, action: GuiAction, obs: dict) -> None:
         t = action.type
@@ -133,6 +135,16 @@ class GuiLoop:
             tx, ty = self._points(action, obs)
             self.client.request("mouse_drag", {"from_x": fx, "from_y": fy, "to_x": tx, "to_y": ty}, timeout=20)
         elif t == "type":
+            # Dedupe: if the text is already in the focused editor, do not
+            # type it again (prevents double-paste on retries/replays).
+            _already = (action.text or "")[:24]
+            if _already:
+                _blob_now = " ".join(
+                    f"{n.get('title', '')} {n.get('value', '')}"
+                    for n in (obs.get("ax") or {}).get("nodes", [])
+                )
+                if _already in _blob_now:
+                    return
             # Synthetic key events are unreliable in rich-text editors
             # (focus stealing + event filtering), so: try atomic
             # click+type, then verify via AX read-back; fall back to a
@@ -228,8 +240,7 @@ class GuiLoop:
                                        "The agent prepared it but will not execute it alone."}
                 steps.append({"action": action.model_dump(), "verified": True,
                               "note": f"user_approved:{verdict.reason}"})
-                # fall through to annotate+execute for approved Tier-2 actions
-                self._annotate(action, obs)
+                # Tier-2 approved: execute directly (no on-screen marker)
                 if self.execute_enabled:
                     self._execute(action, obs)
                 after = self.observe() if self.execute_enabled else obs
@@ -247,13 +258,16 @@ class GuiLoop:
                 return {"status": "failed", "steps": steps,
                         "summary": action.reason or "Agent reported failure."}
 
-            self._annotate(action, obs)
+            # No on-screen annotation: the cursor itself shows intent by
+            # gliding to the target before acting (smooth, human-like).
             # Events drained already at step start; a genuine grab during
-            # annotation/execution is caught on the next step's check.
+            # execution is caught on the next step's check.
             if self.voice_stop_requested:
                 return {"status": "paused_human_takeover", "steps": steps,
                         "summary": "Human took control during annotation; no action executed."}
             if self.execute_enabled:
+                if action.type in {"click", "double_click", "right_click", "drag", "type"}:
+                    self._glide_to(action, obs)
                 self._execute(action, obs)
             after = self.observe() if self.execute_enabled else obs
             after["screenshot_b64"] = None  # ephemeral: hash kept, pixels dropped

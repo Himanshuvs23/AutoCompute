@@ -75,7 +75,7 @@ class FakeDecider:
         return action
 
 
-def test_loop_annotates_before_click_and_completes(tmp_path: Path):
+def test_loop_glides_before_click_and_completes(tmp_path: Path):
     calls: list[str] = []
 
     class FakeClient:
@@ -98,8 +98,10 @@ def test_loop_annotates_before_click_and_completes(tmp_path: Path):
     outcome = loop.run("click the ok button")
     assert outcome["status"] == "completed"
     assert outcome["steps"][0]["verified"] is True
-    # annotation must be requested before the click executes
-    assert calls.index("annotate") < calls.index("mouse_click")
+    # no on-screen annotation marker anymore: the cursor glides
+    # (mouse_move) before the click executes
+    assert "annotate" not in calls
+    assert calls.index("mouse_move") < calls.index("mouse_click")
 
 
 def test_loop_screenshots_are_ephemeral():
