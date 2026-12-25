@@ -245,13 +245,26 @@ function createTakeoverPlane(): BrowserWindow {
   return win;
 }
 
+function themeForHour(hour: number): string {
+  if (hour < 12) return "morning";
+  if (hour < 17) return "afternoon";
+  if (hour < 21) return "evening";
+  return "night";
+}
+
+function pushPillTheme(): void {
+  const theme = themeForHour(new Date().getHours());
+  voicePillWindow?.webContents.send("autocompute:theme", theme);
+  planeWindow?.webContents.send("autocompute:theme", theme);
+}
+
 function createVoicePillWindow(): BrowserWindow {
   const { width, height } = screen.getPrimaryDisplay().workAreaSize;
   const pillWidth = 430;
   const saved = loadPillPosition();
   const win = new BrowserWindow({
     width: pillWidth,
-    height: 56,
+    height: 64,
     x: saved?.x ?? Math.round((width - pillWidth) / 2),
     y: saved?.y ?? Math.max(0, height - 84),
     frame: false,
@@ -356,6 +369,18 @@ function registerShortcuts(): void {
 app.whenReady().then(() => {
   ipcMain.on("plane:hover", () => signalTakeover("hover"));
   ipcMain.on("pill:stop", () => signalTakeover("panic"));
+  ipcMain.on("pill:resize", (_event, expanded: boolean) => {
+    if (!voicePillWindow) return;
+    const [x, y] = voicePillWindow.getPosition();
+    voicePillWindow.setBounds({ x, y, width: 430, height: expanded ? 230 : 64 });
+  });
+  ipcMain.on("pill:submit-task", (_event, goal: string) => {
+    const text = String(goal ?? "").trim();
+    if (!text) return;
+    writeFileSync(path.join(app.getPath("userData"), "current-goal.txt"), text);
+    if (!sidecar) spawnSidecar();
+    mainWindow?.webContents.send("autocompute:voice", { type: "voice_final", transcript: text });
+  });
   ipcMain.on("pill:resume", () => {
     try {
       sidecar?.stdin?.write(`${JSON.stringify({ type: "resume_agent" })}\n`);
@@ -417,6 +442,8 @@ app.whenReady().then(() => {
   });
   createTray();
   registerShortcuts();
+  pushPillTheme();
+  setInterval(pushPillTheme, 60_000);
 
   // Local-first: spawn the controller whenever the native helper exists
   // (or explicitly forced). A cloud JWT is only needed for sync features.

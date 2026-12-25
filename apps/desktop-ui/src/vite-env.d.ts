@@ -23,6 +23,10 @@ interface AutocomputeBridge {
   pillMicHold?: (held: boolean) => void;
   pillStop?: () => void;
   pillResume?: () => void;
+  pillSubmitTask?: (goal: string) => void;
+  pillResize?: (expanded: boolean) => void;
+  onTask?: (callback: (task: { goal?: string; status?: string; final_summary?: string | null; events?: Array<{ stage?: string; message?: string }> }) => void) => () => void;
+  onTheme?: (callback: (theme: string) => void) => () => void;
   pillTextInput?: () => void;
   storeLocalKey: (apiKey: string) => Promise<boolean>;
   readLocalKey: () => Promise<string | null>;

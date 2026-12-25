@@ -7,7 +7,14 @@ export interface CursorEvent {
   state: string;
 }
 
-export interface VoiceEvent {
+export interface PillTaskEvent {
+  goal?: string;
+  status?: string;
+  final_summary?: string | null;
+  events?: Array<{ stage?: string; message?: string; transcript?: string }>;
+}
+
+interface VoiceEvent {
   type: "voice_state" | "voice_partial" | "voice_final";
   recording?: boolean;
   transcript?: string;
@@ -30,6 +37,18 @@ contextBridge.exposeInMainWorld("autocompute", {
   /** Pill stop button -> immediate takeover. */
   pillStop: () => ipcRenderer.send("pill:stop"),
   pillResume: () => ipcRenderer.send("pill:resume"),
+  pillSubmitTask: (goal: string) => ipcRenderer.send("pill:submit-task", goal),
+  pillResize: (expanded: boolean) => ipcRenderer.send("pill:resize", expanded),
+  onTask: (callback: (task: PillTaskEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: PillTaskEvent) => callback(payload);
+    ipcRenderer.on("autocompute:task", handler);
+    return () => ipcRenderer.removeListener("autocompute:task", handler);
+  },
+  onTheme: (callback: (theme: string) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, theme: string) => callback(theme);
+    ipcRenderer.on("autocompute:theme", handler);
+    return () => ipcRenderer.removeListener("autocompute:theme", handler);
+  },
   /** Pill double-click -> main shows a text-input dialog for a task goal. */
   pillTextInput: () => ipcRenderer.send("pill:text-input"),
   /** Subscribe to visible agent-cursor events from the daemon stdout channel. */
