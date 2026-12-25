@@ -27,18 +27,41 @@ final class HelperController: @unchecked Sendable {
     private var consecutivePhysicalMoves = 0
     private static let fightThresholdPx = 25.0
     private static let fightMoveCount = 3
-    /// Tracking state: takeover detection is armed only while the agent is
-    /// actively executing (set by input commands). Idle helpers stay silent.
-    var agentActive = false
+    /// Human-control state machine:
+    /// - `.agent`  — agent is executing; physical input may seize control.
+    /// - `.human`  — user has seized control; synthetic input is paused
+    ///   (commands are refused until `resume_agent`).
+    /// - `.idle`   — nothing running; tap stays silent.
+    enum ControlState { case idle, agent, human }
+    private(set) var controlState: ControlState = .idle
+    private var lastTakeoverEmitAt: TimeInterval = 0
     private var activityGeneration = 0
+    private var lastSyntheticKeyAt: TimeInterval = 0
+    private var pendingPhysicalKeys = 0
+    private var firstPendingKeyAt: TimeInterval = 0
+    var agentActive: Bool { controlState == .agent }
+
     func noteActivity() {
-        agentActive = true
+        // HARD LATCH: once the human seizes control, the agent can never
+        // retake it implicitly. Only an explicit resume_agent command
+        // (user clicks Resume / pill) returns control.
+        guard controlState != .human else { return }
+        controlState = .agent
         activityGeneration += 1
         let generation = activityGeneration
         DispatchQueue.global().asyncAfter(deadline: .now() + 3) { [weak self] in
-            guard let self, self.activityGeneration == generation else { return }
-            self.agentActive = false
+            guard let self, self.activityGeneration == generation,
+                  self.controlState == .agent else { return }  // .human is sticky
+            self.controlState = .idle
         }
+    }
+
+    func seizeControl(reason: String, x: Double, y: Double) {
+        let now = Date().timeIntervalSince1970
+        guard now - lastTakeoverEmitAt > 0.5 else { return }  // debounce burst
+        lastTakeoverEmitAt = now
+        controlState = .human
+        emit(["type": "takeover", "reason": reason, "x": x, "y": y])
     }
     /// Hold-to-talk: (ctrlDown, spaceDown) fed from key events in the tap.
     var onTalkKey: ((Bool, Bool) -> Void)?
@@ -71,9 +94,11 @@ final class HelperController: @unchecked Sendable {
         consecutivePhysicalMoves = 0
     }
 
-    func handleTap(type: CGEventType, event: CGEvent) {
-        // Tap lifecycle events must be handled instantly (no emit, no work)
+    func handleTap(type: CGEventType, event: CGEvent, tap: CFMachPort? = nil) {
+        // Tap lifecycle events: re-arm immediately (system disabled us
+        // for slowness) instead of silently losing takeover detection.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
             return
         }
         let tag = event.getIntegerValueField(.eventSourceUserData)
@@ -88,6 +113,10 @@ final class HelperController: @unchecked Sendable {
                 noteSynthetic(x: loc.x, y: loc.y)
             default:
                 consecutivePhysicalMoves = 0
+                if type == .keyDown || type == .keyUp {
+                    lastSyntheticKeyAt = Date().timeIntervalSince1970
+                    pendingPhysicalKeys = 0
+                }
             }
             return
         }
@@ -110,7 +139,7 @@ final class HelperController: @unchecked Sendable {
         switch type {
         case .mouseMoved:
             if loc.y < 8 && !(lastSynthetic.map { abs(loc.y - $0.y) < Self.fightThresholdPx } ?? false) {
-                emit(["type": "takeover", "reason": "hover_plane", "x": loc.x, "y": loc.y])
+                seizeControl(reason: "hover_plane", x: loc.x, y: loc.y)
                 return
             }
             guard let last = lastSynthetic, !grabEmitted else { return }
@@ -120,13 +149,36 @@ final class HelperController: @unchecked Sendable {
                 consecutivePhysicalMoves += 1
                 if consecutivePhysicalMoves >= Self.fightMoveCount {
                     grabEmitted = true
-                    emit(["type": "takeover", "reason": "physical_mouse", "x": loc.x, "y": loc.y])
+                    seizeControl(reason: "physical_mouse", x: loc.x, y: loc.y)
                 }
             }
         case .leftMouseDown, .rightMouseDown:
-            emit(["type": "takeover", "reason": "physical_mouse", "x": loc.x, "y": loc.y])
+            // A click seizes control only if the cursor is far from where
+            // the agent last placed it (a deliberate grab, not a settle
+            // click near the agent's own target).
+            if let last = lastSynthetic {
+                let dx = loc.x - last.x
+                let dy = loc.y - last.y
+                if (dx * dx + dy * dy).squareRoot() <= Self.fightThresholdPx {
+                    return
+                }
+            }
+            seizeControl(reason: "physical_mouse", x: loc.x, y: loc.y)
         case .keyDown:
-            emit(["type": "takeover", "reason": "physical_keyboard", "x": loc.x, "y": loc.y])
+            // Keyboard takeover needs a deliberate human burst: >=3
+            // untagged keydowns spanning >400ms with no synthetic keys
+            // interleaved. Harness/echo noise (1-2 events) never seizes.
+            let now = Date().timeIntervalSince1970
+            if now - lastSyntheticKeyAt < 0.35 {
+                pendingPhysicalKeys = 0
+                return
+            }
+            if pendingPhysicalKeys == 0 { firstPendingKeyAt = now }
+            pendingPhysicalKeys += 1
+            if pendingPhysicalKeys >= 3 && now - firstPendingKeyAt > 0.4 {
+                pendingPhysicalKeys = 0
+                seizeControl(reason: "physical_keyboard", x: loc.x, y: loc.y)
+            }
         default:
             break
         }
@@ -144,7 +196,24 @@ final class HelperController: @unchecked Sendable {
         func num(_ key: String) -> Double { (args[key] as? NSNumber)?.doubleValue ?? 0 }
         func str(_ key: String) -> String { (args[key] as? String) ?? "" }
 
+        // Human holds control: refuse all synthetic input until resume_agent.
+        let inputCommands: Set<String> = ["mouse_move", "mouse_click", "mouse_drag", "click_and_type",
+                                          "type_into_frontmost", "type_text", "hotkey", "scroll",
+                                          "set_text_value"]
+        if controlState == .human, inputCommands.contains(cmd) {
+            respond(id: id, ok: false, error: "human_has_control",
+                    message: "User has taken control; synthetic input paused until resume_agent")
+            return
+        }
+
         switch cmd {
+        case "resume_agent":
+            controlState = .agent
+            noteActivity()
+            respond(id: id, ok: true, result: ["control": "agent"])
+        case "control_state":
+            let label = controlState == .agent ? "agent" : controlState == .human ? "human" : "idle"
+            respond(id: id, ok: true, result: ["control": label])
         case "ping":
             respond(id: id, ok: true, result: ["pong": true, "version": HELPER_VERSION,
                                             "platform": "darwin", "min_os": "macOS 15+",
@@ -218,11 +287,22 @@ final class HelperController: @unchecked Sendable {
         case "click_and_type":
             noteActivity()
             let typedClick = InputService.clickAndType(text: str("text"))
-            respond(id: id, ok: true, result: ["typed": typedClick])
+            if typedClick < 0 {
+                respond(id: id, ok: false, error: "focus_not_verified",
+                        message: "Refused to type: editable focus is not on the intended app")
+            } else {
+                respond(id: id, ok: true, result: ["typed": typedClick])
+            }
         case "type_into_frontmost":
             noteActivity()
-            let typedCount = InputService.focusAndType(str("text"))
-            respond(id: id, ok: true, result: ["typed": typedCount])
+            let expected = (args["expected_bundle_id"] as? String) ?? ""
+            let typedCount = InputService.verifiedType(str("text"), expectedBundleId: expected.isEmpty ? nil : expected)
+            if typedCount < 0 {
+                respond(id: id, ok: false, error: "focus_not_verified",
+                        message: "Refused to type: editable focus is not on the intended app")
+            } else {
+                respond(id: id, ok: true, result: ["typed": typedCount])
+            }
         case "type_text":
             noteActivity()
             let text = str("text")
@@ -285,7 +365,7 @@ func installTakeoverTap() {
             // Re-arm immediately; the system disabled us for slowness.
             return Unmanaged.passUnretained(event)
         }
-        controller.handleTap(type: type, event: event)
+        controller.handleTap(type: type, event: event, tap: nil)
         return Unmanaged.passUnretained(event)
     }
     var mask: CGEventMask = 0

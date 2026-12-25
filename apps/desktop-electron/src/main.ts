@@ -162,7 +162,7 @@ function spawnSidecar(): void {
   sidecar.on("exit", (code) => {
     process.stderr.write(`[autocompute] python sidecar exited (${code})\n`);
     sidecar = null;
-    if (!quitting && sidecarRestarts < 10) {
+    if (!quitting && process.env.AUTOCOMPUTE_NO_SIDECAR !== "1" && sidecarRestarts < 10) {
       sidecarRestarts += 1;
       sidecarRespawnTimer = setTimeout(() => spawnSidecar(), 2000);
     }
@@ -356,6 +356,14 @@ function registerShortcuts(): void {
 app.whenReady().then(() => {
   ipcMain.on("plane:hover", () => signalTakeover("hover"));
   ipcMain.on("pill:stop", () => signalTakeover("panic"));
+  ipcMain.on("pill:resume", () => {
+    try {
+      sidecar?.stdin?.write(`${JSON.stringify({ type: "resume_agent" })}\n`);
+    } catch { /* sidecar absent in UI-only dev mode */ }
+    mainWindow?.webContents.send("autocompute:resumed", "");
+    planeWindow?.webContents.send("autocompute:resumed", "");
+    voicePillWindow?.webContents.send("autocompute:resumed", "");
+  });
   ipcMain.on("pill:mic-hold", (_event, held: boolean) => {
     forwardTalkKey(true, Boolean(held));
   });
@@ -412,7 +420,9 @@ app.whenReady().then(() => {
 
   // Local-first: spawn the controller whenever the native helper exists
   // (or explicitly forced). A cloud JWT is only needed for sync features.
-  if (resolveNativeHelper() || process.env.AUTOCOMPUTE_SIDECAR === "1") {
+  if (process.env.AUTOCOMPUTE_NO_SIDECAR === "1") {
+    process.stderr.write("[autocompute] sidecar spawn disabled (AUTOCOMPUTE_NO_SIDECAR=1)\n");
+  } else if (resolveNativeHelper() || process.env.AUTOCOMPUTE_SIDECAR === "1") {
     writeFileSync(path.join(app.getPath("userData"), "current-goal.txt"), "open Notes and type: hello from AutoCompute");
     spawnSidecar();
   }

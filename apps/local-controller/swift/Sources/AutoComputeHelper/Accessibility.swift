@@ -125,6 +125,17 @@ enum AccessibilityService {
         return found
     }
 
+    /// (bundle_id, role) of the currently keyboard-focused element, if any.
+    static func focusedEditableInfo() -> (bundleId: String, role: String)? {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
+        let appElement = AXUIElementCreateApplication(front.processIdentifier)
+        guard let raw = rawAttr(appElement, kAXFocusedUIElementAttribute) else { return nil }
+        let el = raw as! AXUIElement
+        let role = stringAttr(el, kAXRoleAttribute)
+        guard role == kAXTextAreaRole || role == kAXTextFieldRole else { return nil }
+        return (front.bundleIdentifier ?? "", role)
+    }
+
     static func axTree(maxNodes: Int = 150, maxDepth: Int = 5) -> [[String: Any]] {
         guard let front = NSWorkspace.shared.frontmostApplication else { return [] }
         let appElement = AXUIElementCreateApplication(front.processIdentifier)

@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import subprocess as _sp
 import queue
 import subprocess
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from typing import Any, Self
@@ -29,6 +32,25 @@ class HelperError(RuntimeError):
 
 class SwiftHelperClient:
     def __init__(self, helper_path: str, *, on_event: Callable[[dict], None] | None = None) -> None:
+        # Single-instance guard: two helpers starve ScreenCaptureKit.
+        self._lockfile = "/tmp/autocompute-helper.lock"
+        if os.path.exists(self._lockfile):
+            try:
+                old_pid = int(open(self._lockfile).read().strip())
+                try:
+                    os.kill(old_pid, 0)
+                    # Stale competitor: terminate it so capture works.
+                    _sp.run(["pkill", "-f", "AutoComputeHelper"], capture_output=True, timeout=10)
+                    time.sleep(0.5)
+                except OSError:
+                    pass  # stale lockfile
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            with open(self._lockfile, "w") as fh:
+                fh.write(str(os.getpid()))
+        except OSError:
+            pass
         self.helper_path = helper_path
         self.on_event = on_event
         self.events: queue.Queue[dict] = queue.Queue(maxsize=64)
@@ -136,6 +158,11 @@ class SwiftHelperClient:
 
     def close(self) -> None:
         self._closed = True
+        try:
+            if os.path.exists(self._lockfile):
+                os.unlink(self._lockfile)
+        except OSError:
+            pass
         try:
             if self._proc.stdin is not None:
                 self._proc.stdin.close()

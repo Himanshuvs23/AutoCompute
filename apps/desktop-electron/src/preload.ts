@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld("autocompute", {
   pillMicHold: (held: boolean) => ipcRenderer.send("pill:mic-hold", held),
   /** Pill stop button -> immediate takeover. */
   pillStop: () => ipcRenderer.send("pill:stop"),
+  pillResume: () => ipcRenderer.send("pill:resume"),
   /** Pill double-click -> main shows a text-input dialog for a task goal. */
   pillTextInput: () => ipcRenderer.send("pill:text-input"),
   /** Subscribe to visible agent-cursor events from the daemon stdout channel. */

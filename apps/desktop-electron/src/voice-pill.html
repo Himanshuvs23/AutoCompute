@@ -64,6 +64,9 @@
       button:hover { background: rgba(255, 255, 255, 0.20); }
       #micBtn.listening { background: rgba(220, 38, 38, 0.45); border-color: rgba(248,113,113,0.8); }
       #stopBtn { color: #fecaca; }
+      #resumeBtn { color: #bbf7d0; }
+      #pill.human #resumeBtn { display: grid; }
+      #resumeBtn { display: none; }
     </style>
   </head>
   <body>
@@ -76,6 +79,7 @@
       <div id="text"></div>
       <button id="micBtn" title="Hold to talk (Ctrl+Space also works)" aria-label="Hold to talk">🎙</button>
       <button id="stopBtn" title="Stop AI / take control" aria-label="Stop AI">⏹</button>
+      <button id="resumeBtn" title="Hand control back to AI" aria-label="Resume AI">▶</button>
     </div>
     <script>
       const pill = document.getElementById("pill");
@@ -112,6 +116,11 @@
       document.getElementById("stopBtn").addEventListener("click", () => {
         window.autocompute?.pillStop?.();
       });
+      document.getElementById("resumeBtn").addEventListener("click", () => {
+        window.autocompute?.pillResume?.();
+        pill.classList.remove("human");
+        stateEl.textContent = "AI resumed";
+      });
 
       window.autocompute?.onVoice((event) => {
         if (event.type === "voice_state") {
@@ -129,11 +138,17 @@
         }
       });
       window.autocompute?.onTakeover((reason) => {
-        stateEl.textContent = "You have control";
+        stateEl.textContent = "You have control — AI paused";
         pill.classList.remove("ai-active", "recording");
+        pill.classList.add("human");  // resume button appears; AI stays latched off
         stopLevelAnim();
       });
+      window.addEventListener("autocompute-resumed", () => {
+        pill.classList.remove("human");
+        stateEl.textContent = "AI resumed";
+      });
       window.autocompute?.onCursor((event) => {
+        if (pill.classList.contains("human")) return;  // latched: AI cursor hidden
         if (!pill.classList.contains("recording")) {
           stateEl.textContent = event.label || "AI acting";
           pill.classList.add("ai-active");
@@ -142,3 +157,4 @@
     </script>
   </body>
 </html>
+

@@ -6,8 +6,10 @@
     <title>AutoCompute Agent Cursor</title>
     <style>
       html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+      /* AI cursor matches the human default pointer size (~24px logical);
+         it is shown ONLY while the AI is acting. */
       #cursor {
-        position: fixed; left: 0; top: 0; width: 36px; height: 36px;
+        position: fixed; left: 0; top: 0; width: 24px; height: 24px;
         pointer-events: none; opacity: 0;
         transition: opacity 0.25s ease;
         will-change: transform;
@@ -15,7 +17,7 @@
       }
       #cursor.visible { opacity: 1; }
       #cursor img {
-        width: 36px; height: 36px; display: block;
+        width: 24px; height: 24px; display: block;
         /* state tinting without another asset: hue shifts per state */
         transition: filter 0.2s ease;
       }
@@ -23,7 +25,7 @@
       #cursor[data-state="waiting_approval"] img { filter: hue-rotate(-35deg) saturate(1.3); }
       #cursor[data-state="human_takeover"] img { filter: grayscale(0.4) brightness(0.75); }
       #cursor .label {
-        position: absolute; left: 30px; top: 24px; white-space: nowrap;
+        position: absolute; left: 24px; top: 18px; white-space: nowrap;
         background: rgba(15, 23, 42, 0.92); color: #e6edf7;
         border: 1px solid rgba(255,255,255,0.25); border-radius: 999px;
         padding: 3px 9px; font: 600 11px -apple-system, BlinkMacSystemFont, sans-serif;
@@ -59,20 +61,26 @@
       }
       requestAnimationFrame(tick);
 
+      window.autocompute?.onTakeover(() => {
+        el.classList.remove("visible");
+        el.dataset.state = "human_takeover";
+      });
       window.autocompute?.onCursor((event) => {
         tx = event.x; ty = event.y;
         el.dataset.state = event.state || "acting";
         label.textContent = event.label || "AI";
         el.classList.add("visible");
         if (event.label && event.label.toLowerCase().includes("click")) {
-          ripple.style.left = `${event.x + 6}px`;
-          ripple.style.top = `${event.y + 6}px`;
+          ripple.style.left = `${event.x + 4}px`;
+          ripple.style.top = `${event.y + 4}px`;
           ripple.classList.remove("ping");
           void ripple.offsetWidth;
           ripple.classList.add("ping");
         }
         clearTimeout(hideTimer);
-        if (event.state === "acting") {
+        if (event.state === "human") {
+          el.classList.remove("visible");  // human cursor only from now on
+        } else if (event.state === "acting") {
           el.classList.add("visible");  // stays visible throughout active work
         } else {
           hideTimer = setTimeout(() => el.classList.remove("visible"), 4000);

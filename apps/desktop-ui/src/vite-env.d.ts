@@ -22,6 +22,7 @@ interface AutocomputeBridge {
   onVoice: (callback: (event: VoiceEventLike) => void) => () => void;
   pillMicHold?: (held: boolean) => void;
   pillStop?: () => void;
+  pillResume?: () => void;
   pillTextInput?: () => void;
   storeLocalKey: (apiKey: string) => Promise<boolean>;
   readLocalKey: () => Promise<string | null>;

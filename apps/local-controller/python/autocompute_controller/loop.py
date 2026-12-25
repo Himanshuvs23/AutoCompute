@@ -43,7 +43,13 @@ class GuiLoop:
 
     # -- observation ---------------------------------------------------------
     def observe(self) -> dict:
-        capture = self.client.request("capture", {"max_width": 1280}, timeout=30)
+        try:
+            capture = self.client.request("capture", {"max_width": 1280}, timeout=30)
+        except Exception:
+            # Transient capture stalls happen under tap load; one retry
+            # with a narrower frame almost always succeeds.
+            time.sleep(0.4)
+            capture = self.client.request("capture", {"max_width": 1024}, timeout=30)
         try:
             ax = self.client.request("ax_tree", {"max_nodes": 150, "max_depth": 5}, timeout=20)
         except Exception:  # noqa: BLE001 - AX is best-effort enrichment
@@ -145,19 +151,28 @@ class GuiLoop:
                 )
                 if _already in _blob_now:
                     return
-            # Synthetic key events are unreliable in rich-text editors
-            # (focus stealing + event filtering), so: try atomic
-            # click+type, then verify via AX read-back; fall back to a
-            # programmatic AX value set on the focused editable element.
+            # Verified-focus typing: the helper refuses to spray keys
+            # unless the intended app is frontmost with an editable
+            # element focused. Falls back to AX value set, always
+            # verified by read-back in the step verification below.
+            _expected_bundle = {
+                "notes": "com.apple.Notes", "calculator": "com.apple.calculator",
+                "finder": "com.apple.finder", "chrome": "com.google.Chrome",
+                "safari": "com.apple.Safari", "terminal": "com.apple.Terminal",
+            }.get((obs.get("active_app") or "").lower(), "")
             typed_ok = False
             try:
-                self.client.request("click_and_type", {"text": action.text or ""}, timeout=30)
+                _res = self.client.request(
+                    "click_and_type",
+                    {"text": action.text or "", "expected_bundle_id": _expected_bundle},
+                    timeout=30)
+                _ = _res
                 _probe = self.client.request("ax_tree", {"max_nodes": 150, "max_depth": 5}, timeout=20)
                 _blob = " ".join(
                     f"{n.get('title', '')} {n.get('value', '')}"
                     for n in (_probe.get("nodes") or [])
                 )
-                typed_ok = (action.text or "")[:24] in _blob
+                typed_ok = (action.text or "")[:24] in _blob and _res.get("typed", 0) >= 0
             except Exception:  # noqa: BLE001 - older helpers
                 typed_ok = False
             if not typed_ok:
@@ -177,7 +192,22 @@ class GuiLoop:
             time.sleep(min(max(action.seconds, 0.0), 5.0))
 
     # -- main loop ---------------------------------------------------------------
+    def resume(self) -> bool:
+        """Explicit human hand-back: the ONLY way control returns to the AI."""
+        try:
+            self.client.request("resume_agent", timeout=10)
+            self.voice_stop_requested = False
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
     def run(self, goal: str) -> dict:
+        # No auto-resume here: a fresh run() is itself an explicit user
+        # action (typed/spoken task), so re-arm once at entry only.
+        try:
+            self.client.request("resume_agent", timeout=10)
+        except Exception:  # noqa: BLE001 - older helpers have no control state
+            pass
         steps: list[dict] = []
         started_at = time.monotonic()
         seen_actions: dict[str, int] = {}

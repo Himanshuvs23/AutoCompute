@@ -224,6 +224,9 @@ extension InputService {
         }
         _ = AccessibilityService.focusFirstEditable()
         Thread.sleep(forTimeInterval: 0.15)
+        guard AccessibilityService.focusedEditableInfo()?.bundleId == ownerBundle else {
+            return -1  // focus did not land on the intended app: refuse to spray keys
+        }
         return typeText(text)
     }
 }
@@ -232,10 +235,24 @@ extension InputService {
     /// Atomic: activate app (already frontmost assumed by caller flow),
     /// set keyboard focus on the first editable element, then type —
     /// all in one helper call so no other app can steal focus in between.
+    /// Verified typing: returns -1 if refusal (wrong app frontmost or no
+    /// editable focus) — keystrokes are NEVER sprayed into whatever app
+    /// happens to be frontmost.
     @discardableResult
-    static func focusAndType(_ text: String) -> Int {
+    static func verifiedType(_ text: String, expectedBundleId: String?) -> Int {
+        if let expectedBundleId, !expectedBundleId.isEmpty {
+            let front = AccessibilityService.frontmostAppInfo()
+            let frontBundle = front["bundle_id"] as? String ?? ""
+            if frontBundle != expectedBundleId { return -1 }
+        }
         _ = AccessibilityService.focusFirstEditable()
         Thread.sleep(forTimeInterval: 0.15)
+        guard AccessibilityService.focusedEditableInfo() != nil else { return -1 }
         return typeText(text)
+    }
+
+    @discardableResult
+    static func focusAndType(_ text: String) -> Int {
+        return verifiedType(text, expectedBundleId: nil)
     }
 }
