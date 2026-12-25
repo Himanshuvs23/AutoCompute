@@ -99,12 +99,21 @@ public sealed class HooksService
         if (nCode >= 0)
         {
             var data = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
-            if (data.dwExtraInfo != (UIntPtr)InputService.AgentTag)
+            if (data.dwExtraInfo == (UIntPtr)InputService.AgentTag)
+            {
+                _grabEmitted = false;
+                if (_controller.LastSynthetic is { } synth)
+                {
+                    _controller.NoteSynthetic(data.pt.x, data.pt.y);
+                }
+                _ = synth;
+            }
+            else if (_controller.AgentActive)
             {
                 int msg = wParam.ToInt32();
                 if (msg == WM_MOUSEMOVE)
                 {
-                    if (data.pt.y < 8)
+                    if (data.pt.y < 8 && !(_controller.LastSynthetic is { } near && Math.Abs(data.pt.y - near.Y) < 25))
                     {
                         _controller.EmitTakeover("hover_plane", data.pt.x, data.pt.y);
                     }
@@ -112,21 +121,17 @@ public sealed class HooksService
                     {
                         double dx = data.pt.x - last.X;
                         double dy = data.pt.y - last.Y;
-                        if (Math.Sqrt(dx * dx + dy * dy) > 25)
+                        if (_controller.RegisterPhysicalMove(Math.Sqrt(dx * dx + dy * dy)) >= 3)
                         {
                             _grabEmitted = true;
                             _controller.EmitTakeover("physical_mouse", data.pt.x, data.pt.y);
                         }
                     }
                 }
-                else if (msg is WM_LBUTTONDOWN or WM_RBUTTONDOWN or WM_MOUSEWHEEL)
+                else if (msg is WM_LBUTTONDOWN or WM_RBUTTONDOWN)
                 {
                     _controller.EmitTakeover("physical_mouse", data.pt.x, data.pt.y);
                 }
-            }
-            else
-            {
-                _grabEmitted = false;
             }
         }
         return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
@@ -140,7 +145,7 @@ public sealed class HooksService
             if (msg is WM_KEYDOWN or WM_SYSKEYDOWN)
             {
                 var data = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
-                if (data.dwExtraInfo != (UIntPtr)InputService.AgentTag)
+                if (data.dwExtraInfo != (UIntPtr)InputService.AgentTag && _controller.AgentActive)
                 {
                     _controller.EmitTakeover("physical_keyboard", 0, 0);
                 }

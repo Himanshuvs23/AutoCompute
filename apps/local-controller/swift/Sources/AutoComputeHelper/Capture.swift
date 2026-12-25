@@ -18,6 +18,13 @@ enum CaptureError: LocalizedError {
 /// ScreenCaptureKit screenshot of the main display as JPEG.
 /// Sensitive frontmost apps are blocked *before* capture, so no pixels of
 /// password managers / banking windows ever leave the helper.
+///
+/// Threading (hard-won): `capture()` uses the async SCK APIs on a detached
+/// task. Do NOT wrap it in checked continuations resumed from handler
+/// queues (dispatch_assert_queue traps) and do NOT bridge via the main
+/// runloop while the event tap is installed (tap flood starves it).
+/// The tap itself never blocks (async emit queue), so detached capture
+/// completes reliably alongside it.
 enum CaptureService {
     static func capture(maxWidth: Int = 1600) async throws -> [String: Any] {
         guard CGPreflightScreenCaptureAccess() else { throw CaptureError.permissionDenied }
@@ -64,6 +71,31 @@ enum CaptureService {
             "bundle_id": bundle,
             "window_title": title,
         ]
+    }
+
+    /// Synchronous bridge for the IPC reader thread (detached task + semaphore).
+    static func captureSync(maxWidth: Int = 1600) throws -> [String: Any] {
+        final class Box: @unchecked Sendable {
+            var dict: [String: Any]?
+            var error: Error?
+            func set(_ dict: [String: Any]) { self.dict = dict }
+            func fail(_ error: Error) { self.error = error }
+        }
+        let semaphore = DispatchSemaphore(value: 0)
+        let box = Box()
+        let work: @Sendable () async -> Void = {
+            do {
+                box.set(try await capture(maxWidth: maxWidth))
+            } catch {
+                box.fail(error)
+            }
+            semaphore.signal()
+        }
+        Task.detached(priority: .userInitiated, operation: work)
+        _ = semaphore.wait(timeout: .now() + 25)
+        if let error = box.error { throw error }
+        guard let dict = box.dict else { throw CaptureError.noDisplay }
+        return dict
     }
 
     static func jpegData(from image: CGImage, quality: CGFloat) -> Data? {

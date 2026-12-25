@@ -31,7 +31,7 @@ class SwiftHelperClient:
     def __init__(self, helper_path: str, *, on_event: Callable[[dict], None] | None = None) -> None:
         self.helper_path = helper_path
         self.on_event = on_event
-        self.events: queue.Queue[dict] = queue.Queue()
+        self.events: queue.Queue[dict] = queue.Queue(maxsize=64)
         self._pending: dict[str, queue.Queue[dict]] = {}
         self._lock = threading.Lock()
         self._closed = False
@@ -40,8 +40,6 @@ class SwiftHelperClient:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
         )
         self._reader = threading.Thread(target=self._read_loop, daemon=True, name="helper-reader")
         self._reader.start()
@@ -49,8 +47,11 @@ class SwiftHelperClient:
     # -- transport ---------------------------------------------------------
     def _read_loop(self) -> None:
         assert self._proc.stdout is not None
-        for line in self._proc.stdout:
-            line = line.strip()
+        while True:
+            raw = self._proc.stdout.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", errors="replace").strip()
             if not line:
                 continue
             try:
@@ -64,7 +65,17 @@ class SwiftHelperClient:
                 if bucket is not None:
                     bucket.put(obj)
             else:
-                self.events.put(obj)
+                try:
+                    self.events.put_nowait(obj)
+                except queue.Full:
+                    try:
+                        self.events.get_nowait()  # drop oldest
+                    except queue.Empty:
+                        pass
+                    try:
+                        self.events.put_nowait(obj)
+                    except queue.Full:
+                        pass
                 if self.on_event is not None:
                     try:
                         self.on_event(obj)
@@ -81,7 +92,7 @@ class SwiftHelperClient:
         payload = json.dumps({"id": request_id, "cmd": cmd, "args": args or {}})
         assert self._proc.stdin is not None
         try:
-            self._proc.stdin.write(payload + "\n")
+            self._proc.stdin.write((payload + "\n").encode())
             self._proc.stdin.flush()
         except (BrokenPipeError, OSError) as exc:
             raise HelperError("helper_exited", str(exc)) from exc

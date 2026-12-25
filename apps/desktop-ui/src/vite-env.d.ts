@@ -20,6 +20,9 @@ interface AutocomputeBridge {
   onTakeover: (callback: (reason: string) => void) => () => void;
   onCursor: (callback: (event: CursorEventLike) => void) => () => void;
   onVoice: (callback: (event: VoiceEventLike) => void) => () => void;
+  pillMicHold?: (held: boolean) => void;
+  pillStop?: () => void;
+  pillTextInput?: () => void;
   storeLocalKey: (apiKey: string) => Promise<boolean>;
   readLocalKey: () => Promise<string | null>;
   runGuiGoal: (goal: string) => Promise<{ ok: boolean; error?: string }>;

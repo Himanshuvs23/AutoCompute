@@ -25,6 +25,12 @@ contextBridge.exposeInMainWorld("autocompute", {
     ipcRenderer.on("autocompute:takeover", handler);
     return () => ipcRenderer.removeListener("autocompute:takeover", handler);
   },
+  /** Pill mic button hold -> daemon talk-key forwarding. */
+  pillMicHold: (held: boolean) => ipcRenderer.send("pill:mic-hold", held),
+  /** Pill stop button -> immediate takeover. */
+  pillStop: () => ipcRenderer.send("pill:stop"),
+  /** Pill double-click -> main shows a text-input dialog for a task goal. */
+  pillTextInput: () => ipcRenderer.send("pill:text-input"),
   /** Subscribe to visible agent-cursor events from the daemon stdout channel. */
   onCursor: (callback: (event: CursorEvent) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: CursorEvent) => callback(payload);

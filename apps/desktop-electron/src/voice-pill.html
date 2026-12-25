@@ -2,40 +2,141 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'" />
-    <title>AutoCompute Voice</title>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; img-src 'self' data:" />
+    <title>AutoCompute Pill</title>
     <style>
       html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, sans-serif; }
+      /* Glassmorphism pill: translucent + backdrop blur + inner highlight. */
       #pill {
-        display: flex; align-items: center; gap: 10px;
-        background: rgba(15, 23, 42, 0.94); color: #e6edf7;
-        border: 1px solid rgba(220, 38, 38, 0.7); border-radius: 999px;
-        padding: 10px 18px; margin: 8px;
-        box-shadow: 0 8px 30px rgba(0,0,0,0.45);
+        display: flex; align-items: center; gap: 8px;
+        background: rgba(255, 255, 255, 0.08);
+        backdrop-filter: blur(18px) saturate(1.6);
+        -webkit-backdrop-filter: blur(18px) saturate(1.6);
+        color: #f1f5f9;
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        border-radius: 999px;
+        padding: 8px 10px; margin: 4px;
+        box-shadow:
+          0 10px 36px rgba(0, 0, 0, 0.42),
+          inset 0 1px 0 rgba(255, 255, 255, 0.28),
+          inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+        -webkit-app-region: drag; user-select: none;
+        cursor: grab;
       }
-      #dot { width: 10px; height: 10px; border-radius: 50%; background: #ef4444; flex: none; animation: pulse 1s ease-in-out infinite; }
-      @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
-      #text { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      #text.pending { color: #94a3b8; }
+      #pill:active { cursor: grabbing; }
+      #pill.recording {
+        background: rgba(248, 113, 113, 0.14);
+        border-color: rgba(248, 113, 113, 0.55);
+      }
+      #pill.ai-active {
+        background: rgba(52, 211, 153, 0.12);
+        border-color: rgba(52, 211, 153, 0.5);
+      }
+      #cursor-icon {
+        width: 22px; height: 22px; flex: none; pointer-events: none;
+        filter: drop-shadow(0 1px 3px rgba(0,0,0,0.5));
+      }
+      #state { font-size: 11px; font-weight: 700; color: #bfdbfe; white-space: nowrap; text-shadow: 0 1px 2px rgba(0,0,0,0.6); }
+      #pill.recording #state { color: #fecaca; }
+      #bars { display: flex; align-items: flex-end; gap: 2px; height: 18px; width: 44px; flex: none; }
+      #bars span {
+        width: 3px; background: rgba(191, 219, 254, 0.9); border-radius: 2px;
+        height: 3px; transition: height 0.08s linear;
+        box-shadow: 0 0 4px rgba(147, 197, 253, 0.7);
+      }
+      #pill.recording #bars span { background: rgba(252, 165, 165, 0.95); box-shadow: 0 0 4px rgba(248,113,113,0.8); }
+      #text {
+        font-size: 12px; color: rgba(226, 232, 240, 0.92); white-space: nowrap; overflow: hidden;
+        text-overflow: ellipsis; max-width: 190px; text-shadow: 0 1px 2px rgba(0,0,0,0.5);
+      }
+      #text.live { color: #fff; }
+      button {
+        -webkit-app-region: no-drag;
+        background: rgba(255, 255, 255, 0.10);
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
+        color: #f1f5f9; border: 1px solid rgba(255, 255, 255, 0.22);
+        border-radius: 999px; width: 30px; height: 30px; flex: none;
+        font-size: 13px; cursor: pointer; display: grid; place-items: center;
+        padding: 0;
+        box-shadow: inset 0 1px 0 rgba(255,255,255,0.25);
+      }
+      button:hover { background: rgba(255, 255, 255, 0.20); }
+      #micBtn.listening { background: rgba(220, 38, 38, 0.45); border-color: rgba(248,113,113,0.8); }
+      #stopBtn { color: #fecaca; }
     </style>
   </head>
   <body>
-    <div id="pill" role="status" aria-live="polite">
-      <div id="dot"></div>
-      <div id="text">Listening…</div>
+    <div id="pill" title="Drag to move · double-click to type a task" aria-label="AutoCompute control pill">
+      <img id="cursor-icon" src="cursor.png" alt="" />
+      <div id="state">AI idle</div>
+      <div id="bars" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+      </div>
+      <div id="text"></div>
+      <button id="micBtn" title="Hold to talk (Ctrl+Space also works)" aria-label="Hold to talk">🎙</button>
+      <button id="stopBtn" title="Stop AI / take control" aria-label="Stop AI">⏹</button>
     </div>
     <script>
-      const text = document.getElementById("text");
+      const pill = document.getElementById("pill");
+      const stateEl = document.getElementById("state");
+      const textEl = document.getElementById("text");
+      const bars = [...document.querySelectorAll("#bars span")];
+      const micBtn = document.getElementById("micBtn");
+      let levelTimer = null;
+
+      function setBars(level) {
+        bars.forEach((bar, i) => {
+          const h = 3 + Math.abs(Math.sin(level * (i + 2) * 1.7)) * 15 * (0.4 + level);
+          bar.style.height = `${Math.min(18, h)}px`;
+        });
+      }
+      setBars(0.05);
+
+      function startLevelAnim() {
+        stopLevelAnim();
+        levelTimer = setInterval(() => setBars(0.4 + Math.random() * 0.6), 90);
+      }
+      function stopLevelAnim() {
+        if (levelTimer) clearInterval(levelTimer);
+        levelTimer = null;
+        setBars(0.05);
+      }
+
+      pill.addEventListener("dblclick", () => {
+        window.autocompute?.pillTextInput?.();
+      });
+      micBtn.addEventListener("mousedown", () => window.autocompute?.pillMicHold?.(true));
+      micBtn.addEventListener("mouseup", () => window.autocompute?.pillMicHold?.(false));
+      micBtn.addEventListener("mouseleave", () => window.autocompute?.pillMicHold?.(false));
+      document.getElementById("stopBtn").addEventListener("click", () => {
+        window.autocompute?.pillStop?.();
+      });
+
       window.autocompute?.onVoice((event) => {
         if (event.type === "voice_state") {
-          text.textContent = event.recording ? "Listening… release Ctrl+Space to send" : "Hold Ctrl+Space…";
-          text.classList.toggle("pending", !event.recording);
+          const rec = !!event.recording;
+          pill.classList.toggle("recording", rec);
+          micBtn.classList.toggle("listening", rec);
+          stateEl.textContent = rec ? "Listening…" : event.pending ? "Checking hold…" : "AI idle";
+          if (rec) startLevelAnim(); else stopLevelAnim();
         } else if (event.type === "voice_partial" && event.transcript) {
-          text.textContent = event.transcript;
-          text.classList.remove("pending");
+          textEl.textContent = event.transcript;
+          textEl.classList.add("live");
         } else if (event.type === "voice_final") {
-          text.textContent = event.transcript ? `Task: ${event.transcript}` : "…";
-          text.classList.remove("pending");
+          textEl.textContent = event.transcript || "";
+          textEl.classList.toggle("live", !!event.transcript);
+        }
+      });
+      window.autocompute?.onTakeover((reason) => {
+        stateEl.textContent = "You have control";
+        pill.classList.remove("ai-active", "recording");
+        stopLevelAnim();
+      });
+      window.autocompute?.onCursor((event) => {
+        if (!pill.classList.contains("recording")) {
+          stateEl.textContent = event.label || "AI acting";
+          pill.classList.add("ai-active");
         }
       });
     </script>

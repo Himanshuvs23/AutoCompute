@@ -15,9 +15,31 @@ let HELPER_VERSION = "2.0.0"
 final class HelperController: @unchecked Sendable {
     static let shared = HelperController()
     private let emitLock = NSLock()
+    /// Single-writer queue: tap callbacks enqueue here and return instantly
+    /// (a blocking tap callback stalls system input + capture).
+    private let emitQueue = DispatchQueue(label: "com.autocompute.helper.emit", qos: .userInitiated)
     let annotator = Annotator()
     var lastSynthetic: (x: Double, y: Double)?
     private var grabEmitted = false
+    /// Untagged moves seen since the last tagged/synthetic event. A single
+    /// stray move (cursor settle, other-app noise) must not seize control;
+    /// only sustained fighting motion does.
+    private var consecutivePhysicalMoves = 0
+    private static let fightThresholdPx = 25.0
+    private static let fightMoveCount = 3
+    /// Tracking state: takeover detection is armed only while the agent is
+    /// actively executing (set by input commands). Idle helpers stay silent.
+    var agentActive = false
+    private var activityGeneration = 0
+    func noteActivity() {
+        agentActive = true
+        activityGeneration += 1
+        let generation = activityGeneration
+        DispatchQueue.global().asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.activityGeneration == generation else { return }
+            self.agentActive = false
+        }
+    }
     /// Hold-to-talk: (ctrlDown, spaceDown) fed from key events in the tap.
     var onTalkKey: ((Bool, Bool) -> Void)?
 
@@ -26,10 +48,11 @@ final class HelperController: @unchecked Sendable {
               var text = String(data: data, encoding: .utf8)
         else { return }
         text += "\n"
-        emitLock.lock()
-        defer { emitLock.unlock() }
-        if let outData = text.data(using: .utf8) {
+        guard let outData = text.data(using: .utf8) else { return }
+        emitQueue.async {
+            self.emitLock.lock()
             FileHandle.standardOutput.write(outData)
+            self.emitLock.unlock()
         }
     }
 
@@ -45,10 +68,34 @@ final class HelperController: @unchecked Sendable {
     func noteSynthetic(x: Double, y: Double) {
         lastSynthetic = (x, y)
         grabEmitted = false
+        consecutivePhysicalMoves = 0
     }
 
     func handleTap(type: CGEventType, event: CGEvent) {
-        // Ctrl+Space hold detection (virtual keycode 49 = Space)
+        // Tap lifecycle events must be handled instantly (no emit, no work)
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            return
+        }
+        let tag = event.getIntegerValueField(.eventSourceUserData)
+        let loc = event.location
+
+        // Our own synthetic input (tagged 0xA1A9E47): track position and
+        // stay silent — including clicks, drags, scrolls and typing that
+        // travel through AX-set/keycode paths.
+        if tag == AGENT_TAG {
+            switch type {
+            case .mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseUp:
+                noteSynthetic(x: loc.x, y: loc.y)
+            default:
+                consecutivePhysicalMoves = 0
+            }
+            return
+        }
+
+        guard agentActive else { return }
+
+        // Ctrl+Space hold detection (virtual keycode 49 = Space).
+        // Talk keys are dictation controls, never takeover triggers.
         if type == .keyDown || type == .keyUp {
             let keycode = event.getIntegerValueField(.keyboardEventKeycode)
             if keycode == 49 {
@@ -56,34 +103,30 @@ final class HelperController: @unchecked Sendable {
                 let ctrl = flags.contains(.maskControl)
                 onTalkKey?(ctrl, type == .keyDown)
                 emit(["type": "talk_key", "ctrl": ctrl, "space_down": type == .keyDown])
+                return
             }
         }
-        let tag = event.getIntegerValueField(.eventSourceUserData)
-        let loc = event.location
-        if tag == AGENT_TAG {
-            if type == .mouseMoved { noteSynthetic(x: loc.x, y: loc.y) }
-            return
-        }
+
         switch type {
-        case .keyDown, .keyUp:
-            break  // talk-key handled above; physical keys still take over below via default path
         case .mouseMoved:
-            if loc.y < 8 {
+            if loc.y < 8 && !(lastSynthetic.map { abs(loc.y - $0.y) < Self.fightThresholdPx } ?? false) {
                 emit(["type": "takeover", "reason": "hover_plane", "x": loc.x, "y": loc.y])
-            } else if let last = lastSynthetic, !grabEmitted {
-                let dx = loc.x - last.x
-                let dy = loc.y - last.y
-                if (dx * dx + dy * dy).squareRoot() > 25 {
+                return
+            }
+            guard let last = lastSynthetic, !grabEmitted else { return }
+            let dx = loc.x - last.x
+            let dy = loc.y - last.y
+            if (dx * dx + dy * dy).squareRoot() > Self.fightThresholdPx {
+                consecutivePhysicalMoves += 1
+                if consecutivePhysicalMoves >= Self.fightMoveCount {
                     grabEmitted = true
                     emit(["type": "takeover", "reason": "physical_mouse", "x": loc.x, "y": loc.y])
                 }
             }
-        case .leftMouseDown, .rightMouseDown, .leftMouseDragged, .scrollWheel:
+        case .leftMouseDown, .rightMouseDown:
             emit(["type": "takeover", "reason": "physical_mouse", "x": loc.x, "y": loc.y])
         case .keyDown:
-            if event.getIntegerValueField(.keyboardEventKeycode) != 49 {
-                emit(["type": "takeover", "reason": "physical_keyboard", "x": loc.x, "y": loc.y])
-            }
+            emit(["type": "takeover", "reason": "physical_keyboard", "x": loc.x, "y": loc.y])
         default:
             break
         }
@@ -113,22 +156,24 @@ final class HelperController: @unchecked Sendable {
             respond(id: id, ok: true, result: PermissionService.statuses())
         case "capture":
             let maxWidth = Int(num("max_width")) > 0 ? Int(num("max_width")) : 1600
-            Task {
-                do {
-                    let result = try await CaptureService.capture(maxWidth: maxWidth)
-                    self.respond(id: id, ok: true, result: result)
-                } catch CaptureError.permissionDenied {
-                    self.respond(id: id, ok: false, error: "permission_denied",
-                                 message: "Grant Screen Recording permission to AutoComputeHelper")
-                } catch {
-                    self.respond(id: id, ok: false, error: "internal_error",
-                                 message: "\(error.localizedDescription)")
-                }
+            // Synchronous capture on the reader thread: no Swift-concurrency
+            // continuation to leak when the event tap floods the runloop.
+            do {
+                let result = try CaptureService.captureSync(maxWidth: maxWidth)
+                respond(id: id, ok: true, result: result)
+            } catch CaptureError.permissionDenied {
+                respond(id: id, ok: false, error: "permission_denied",
+                        message: "Grant Screen Recording permission to AutoComputeHelper")
+            } catch {
+                respond(id: id, ok: false, error: "internal_error",
+                        message: "\(error.localizedDescription)")
             }
         case "set_text_value":
+            noteActivity()
             let setOk = AccessibilityService.setFirstEditableValue(str("text"))
             respond(id: id, ok: true, result: ["set": setOk])
         case "focus_text":
+            noteActivity()
             let focused = AccessibilityService.focusFirstEditable()
             respond(id: id, ok: true, result: ["focused": focused])
         case "ax_tree":
@@ -144,12 +189,14 @@ final class HelperController: @unchecked Sendable {
             respond(id: id, ok: ok, result: ["activated": ok],
                     error: ok ? nil : "app_not_found", message: ok ? nil : "app not found or not running")
         case "mouse_move":
+            noteActivity()
             let x = num("x"), y = num("y")
             noteSynthetic(x: x, y: y)
             InputService.move(x: x, y: y)
             emit(["type": "cursor", "x": x, "y": y, "label": str("label"), "state": "acting"])
             respond(id: id, ok: true, result: ["moved": true])
         case "mouse_click":
+            noteActivity()
             let x = num("x"), y = num("y")
             noteSynthetic(x: x, y: y)
             InputService.click(x: x, y: y, rightButton: str("button") == "right",
@@ -157,6 +204,7 @@ final class HelperController: @unchecked Sendable {
             emit(["type": "cursor", "x": x, "y": y, "label": str("label"), "state": "acting"])
             respond(id: id, ok: true, result: ["clicked": true])
         case "mouse_drag":
+            noteActivity()
             let fx = num("from_x"), fy = num("from_y")
             noteSynthetic(x: fx, y: fy)
             InputService.drag(fromX: fx, fromY: fy, toX: num("to_x"), toY: num("to_y"),
@@ -164,20 +212,25 @@ final class HelperController: @unchecked Sendable {
             noteSynthetic(x: num("to_x"), y: num("to_y"))
             respond(id: id, ok: true, result: ["dragged": true])
         case "click_and_type":
+            noteActivity()
             let typedClick = InputService.clickAndType(text: str("text"))
             respond(id: id, ok: true, result: ["typed": typedClick])
         case "type_into_frontmost":
+            noteActivity()
             let typedCount = InputService.focusAndType(str("text"))
             respond(id: id, ok: true, result: ["typed": typedCount])
         case "type_text":
+            noteActivity()
             let text = str("text")
             let typed = InputService.typeText(text)
             respond(id: id, ok: true, result: ["typed": typed])
         case "hotkey":
+            noteActivity()
             let keys = (args["keys"] as? [String]) ?? []
             let pressed = InputService.hotkey(keys)
             respond(id: id, ok: true, result: ["pressed": pressed])
         case "scroll":
+            noteActivity()
             InputService.scroll(dx: Int(num("dx")), dy: Int(num("dy")))
             respond(id: id, ok: true, result: ["scrolled": true])
         case "annotate":
@@ -224,6 +277,10 @@ func installTakeoverTap() {
     let tapCallback: CGEventTapCallBack = { _, type, event, refcon in
         guard let refcon else { return Unmanaged.passUnretained(event) }
         let controller = Unmanaged<HelperController>.fromOpaque(refcon).takeUnretainedValue()
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            // Re-arm immediately; the system disabled us for slowness.
+            return Unmanaged.passUnretained(event)
+        }
         controller.handleTap(type: type, event: event)
         return Unmanaged.passUnretained(event)
     }

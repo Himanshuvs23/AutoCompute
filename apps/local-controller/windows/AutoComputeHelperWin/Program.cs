@@ -15,8 +15,33 @@ public sealed class HelperController
     private readonly object _emitLock = new();
     private readonly AnnotateService _annotator = new();
     public (double X, double Y)? LastSynthetic { get; private set; }
+    public volatile bool AgentActive;
+    private volatile int _activityGeneration;
 
-    public void NoteSynthetic(double x, double y) => LastSynthetic = (x, y);
+    public void NoteSynthetic(double x, double y)
+    {
+        LastSynthetic = (x, y);
+        _consecutivePhysicalMoves = 0;
+    }
+
+    public void NoteActivity()
+    {
+        AgentActive = true;
+        int generation = ++_activityGeneration;
+        Task.Run(async () =>
+        {
+            await Task.Delay(3000);
+            if (_activityGeneration == generation) AgentActive = false;
+        });
+    }
+
+    private int _consecutivePhysicalMoves;
+    public int RegisterPhysicalMove(double distance)
+    {
+        if (distance > 25) _consecutivePhysicalMoves++;
+        else _consecutivePhysicalMoves = 0;
+        return _consecutivePhysicalMoves;
+    }
 
     public void Emit(JsonObject obj)
     {
@@ -113,6 +138,7 @@ public sealed class HelperController
                     break;
                 }
                 case "mouse_move":
+                    NoteActivity();
                 {
                     double x = Num(args, "x"), y = Num(args, "y");
                     NoteSynthetic(x, y);
@@ -122,6 +148,7 @@ public sealed class HelperController
                     break;
                 }
                 case "mouse_click":
+                    NoteActivity();
                 {
                     double x = Num(args, "x"), y = Num(args, "y");
                     NoteSynthetic(x, y);
@@ -131,6 +158,7 @@ public sealed class HelperController
                     break;
                 }
                 case "mouse_drag":
+                    NoteActivity();
                 {
                     NoteSynthetic(Num(args, "from_x"), Num(args, "from_y"));
                     InputService.Drag(Num(args, "from_x"), Num(args, "from_y"), Num(args, "to_x"), Num(args, "to_y"),
@@ -140,12 +168,14 @@ public sealed class HelperController
                     break;
                 }
                 case "type_text":
+                    NoteActivity();
                 {
                     int typed = InputService.TypeText(Str(args, "text"));
                     Respond(id, true, new JsonObject { ["typed"] = typed });
                     break;
                 }
                 case "hotkey":
+                    NoteActivity();
                 {
                     var keys = (args["keys"] as JsonArray)?.Select(n => n?.GetValue<string>() ?? "").ToList() ?? new List<string>();
                     var pressed = InputService.Hotkey(keys);
@@ -153,6 +183,7 @@ public sealed class HelperController
                     break;
                 }
                 case "scroll":
+                    NoteActivity();
                     InputService.Scroll((int)Num(args, "dx"), (int)Num(args, "dy"));
                     Respond(id, true, new JsonObject { ["scrolled"] = true });
                     break;

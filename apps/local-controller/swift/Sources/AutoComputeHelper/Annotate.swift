@@ -47,7 +47,7 @@ final class Annotator: @unchecked Sendable {
             MainActor.assumeIsolated { self?.window?.orderOut(nil) }
         }
         hideWork = work
-        let delay = max(0.1, Double(max(50, durationMs)) / 1000.0)
+        let delay = min(0.3, max(0.08, Double(max(50, durationMs)) / 1000.0))  // hard cap: intent flash only
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
@@ -69,25 +69,38 @@ final class AnnotateView: NSView {
         guard cgRect.width > 0, cgRect.height > 0 else { return }
         let flippedY = bounds.height - (cgRect.origin.y + cgRect.height)
         let rect = CGRect(x: cgRect.origin.x, y: flippedY, width: cgRect.width, height: cgRect.height)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 8, yRadius: 8)
-        strokeColor.withAlphaComponent(0.95).setStroke()
-        strokeColor.withAlphaComponent(0.14).setFill()
-        path.lineWidth = 3
-        path.fill()
-        path.stroke()
+        // Intent marker: four corner brackets only (no filled block) so the
+        // underlying UI stays readable while the click lands.
+        let arm: CGFloat = 14
+        let paths = NSBezierPath()
+        let corners: [(CGPoint, CGPoint, CGPoint)] = [
+            (rect.origin, NSPoint(x: rect.minX + arm, y: rect.minY), NSPoint(x: rect.minX, y: rect.minY + arm)),
+            (NSPoint(x: rect.maxX, y: rect.minY), NSPoint(x: rect.maxX - arm, y: rect.minY), NSPoint(x: rect.maxX, y: rect.minY + arm)),
+            (NSPoint(x: rect.minX, y: rect.maxY), NSPoint(x: rect.minX + arm, y: rect.maxY), NSPoint(x: rect.minX, y: rect.maxY - arm)),
+            (NSPoint(x: rect.maxX, y: rect.maxY), NSPoint(x: rect.maxX - arm, y: rect.maxY), NSPoint(x: rect.maxX, y: rect.maxY - arm)),
+        ]
+        for (corner, hEnd, vEnd) in corners {
+            paths.move(to: hEnd)
+            paths.line(to: corner)
+            paths.line(to: vEnd)
+        }
+        strokeColor.withAlphaComponent(0.9).setStroke()
+        paths.lineWidth = 2.5
+        paths.lineCapStyle = .round
+        paths.stroke()
 
         if !label.isEmpty {
-            let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+            let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
                 .foregroundColor: NSColor.white,
             ]
             let textSize = (label as NSString).size(withAttributes: attrs)
             let labelRect = CGRect(x: rect.minX, y: max(0, rect.minY - textSize.height - 8),
-                                   width: textSize.width + 16, height: textSize.height + 8)
-            NSColor.black.withAlphaComponent(0.82).setFill()
+                                   width: textSize.width + 14, height: textSize.height + 6)
+            NSColor.black.withAlphaComponent(0.78).setFill()
             NSBezierPath(roundedRect: labelRect, xRadius: 6, yRadius: 6).fill()
-            (label as NSString).draw(at: NSPoint(x: labelRect.minX + 8, y: labelRect.minY + 4), withAttributes: attrs)
+            (label as NSString).draw(at: NSPoint(x: labelRect.minX + 7, y: labelRect.minY + 3), withAttributes: attrs)
         }
     }
 }

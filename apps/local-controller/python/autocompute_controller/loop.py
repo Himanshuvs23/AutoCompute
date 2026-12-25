@@ -102,6 +102,8 @@ class GuiLoop:
     def _annotate(self, action: GuiAction, obs: dict) -> None:
         if not self.annotate_enabled or action.x is None or action.y is None:
             return
+        if action.type not in {"click", "double_click", "right_click", "drag"}:
+            return  # typing/hotkeys/scroll get no screen marker
         if obs["display_w_pt"] <= 0:
             return
         x, y = self._points(action, obs)
@@ -109,7 +111,7 @@ class GuiLoop:
             "x": max(0.0, x - 80), "y": max(0.0, y - 40),
             "width": 160, "height": 80,
             "label": action.label or action.reason or action.type,
-            "color": "green", "duration_ms": 450,
+            "color": "green", "duration_ms": 300,  # static one-shot marker; cursor never follows it
         }, timeout=10)
 
     def _execute(self, action: GuiAction, obs: dict) -> None:
@@ -175,6 +177,9 @@ class GuiLoop:
                 return {"status": "paused_human_takeover", "steps": steps,
                         "summary": "Human took control (voice or physical input); loop paused before acting."}
             _guidance = self._drain_steering()
+            # Clear events that arrived while we were idle/observing so a
+            # stale tap-side event cannot abort a fresh action.
+            self._takeover_pending()
             obs = self.observe()
             _screen_text = " ".join([
                 obs.get("window_title", ""), obs.get("active_app", ""),
@@ -243,10 +248,8 @@ class GuiLoop:
                         "summary": action.reason or "Agent reported failure."}
 
             self._annotate(action, obs)
-            # Drain pre-action noise (e.g. cursor left resting offset from
-            # the driving session); genuine grabs during execution are
-            # still caught on the next step's check.
-            self._takeover_pending()
+            # Events drained already at step start; a genuine grab during
+            # annotation/execution is caught on the next step's check.
             if self.voice_stop_requested:
                 return {"status": "paused_human_takeover", "steps": steps,
                         "summary": "Human took control during annotation; no action executed."}

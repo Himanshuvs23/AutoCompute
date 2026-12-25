@@ -2,34 +2,35 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; img-src 'self' data:" />
     <title>AutoCompute Agent Cursor</title>
     <style>
       html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
       #cursor {
-        position: fixed; left: 0; top: 0; width: 26px; height: 26px;
+        position: fixed; left: 0; top: 0; width: 36px; height: 36px;
         pointer-events: none; opacity: 0;
         transition: opacity 0.25s ease;
         will-change: transform;
+        filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.45));
       }
       #cursor.visible { opacity: 1; }
-      #cursor .dot {
-        position: absolute; left: 6px; top: 6px; width: 14px; height: 14px; border-radius: 50%;
-        background: #22c55e; border: 2px solid #fff;
-        box-shadow: 0 0 10px rgba(34, 197, 94, 0.9), 0 0 24px rgba(34, 197, 94, 0.5);
+      #cursor img {
+        width: 36px; height: 36px; display: block;
+        /* state tinting without another asset: hue shifts per state */
+        transition: filter 0.2s ease;
       }
-      #cursor[data-state="thinking"] .dot { background: #3b82f6; box-shadow: 0 0 10px rgba(59,130,246,.9); }
-      #cursor[data-state="waiting_approval"] .dot { background: #f59e0b; box-shadow: 0 0 10px rgba(245,158,11,.9); }
-      #cursor[data-state="human_takeover"] .dot { background: #ef4444; box-shadow: 0 0 10px rgba(239,68,68,.9); }
+      #cursor[data-state="thinking"] img { filter: hue-rotate(25deg) saturate(1.2); }
+      #cursor[data-state="waiting_approval"] img { filter: hue-rotate(-35deg) saturate(1.3); }
+      #cursor[data-state="human_takeover"] img { filter: grayscale(0.4) brightness(0.75); }
       #cursor .label {
-        position: absolute; left: 22px; top: 16px; white-space: nowrap;
+        position: absolute; left: 30px; top: 24px; white-space: nowrap;
         background: rgba(15, 23, 42, 0.92); color: #e6edf7;
         border: 1px solid rgba(255,255,255,0.25); border-radius: 999px;
         padding: 3px 9px; font: 600 11px -apple-system, BlinkMacSystemFont, sans-serif;
       }
       #ripple {
         position: fixed; width: 10px; height: 10px; border-radius: 50%;
-        border: 2px solid rgba(34, 197, 94, 0.9); pointer-events: none; opacity: 0;
+        border: 2px solid rgba(59, 130, 246, 0.9); pointer-events: none; opacity: 0;
       }
       #ripple.ping { animation: ping 0.55s ease-out; }
       @keyframes ping {
@@ -40,7 +41,7 @@
   </head>
   <body>
     <div id="cursor" data-state="acting">
-      <div class="dot"></div>
+      <img src="cursor.png" alt="" />
       <div class="label" id="label">AI</div>
     </div>
     <div id="ripple"></div>
@@ -64,8 +65,8 @@
         label.textContent = event.label || "AI";
         el.classList.add("visible");
         if (event.label && event.label.toLowerCase().includes("click")) {
-          ripple.style.left = `${event.x + 13}px`;
-          ripple.style.top = `${event.y + 13}px`;
+          ripple.style.left = `${event.x + 6}px`;
+          ripple.style.top = `${event.y + 6}px`;
           ripple.classList.remove("ping");
           void ripple.offsetWidth;
           ripple.classList.add("ping");

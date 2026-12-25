@@ -41,7 +41,7 @@
     "files": [
       "dist/**",
       "src/takeover-plane.html",
-      "src/cursor.html",
+      "src/cursor.html", "src/cursor.png",
       "src/voice-pill.html",
       "package.json"
     ],

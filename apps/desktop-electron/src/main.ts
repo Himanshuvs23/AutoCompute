@@ -16,6 +16,7 @@ import path from "node:path";
 
 import {
   BrowserWindow,
+  dialog,
   Menu,
   Tray,
   app,
@@ -32,6 +33,28 @@ let planeWindow: BrowserWindow | null = null;
 let cursorWindow: BrowserWindow | null = null;
 let voicePillWindow: BrowserWindow | null = null;
 let voicePillHideTimer: ReturnType<typeof setTimeout> | null = null;
+const pillStateFile = () => path.join(app.getPath("userData"), "pill-position.json");
+
+function loadPillPosition(): { x: number; y: number } | null {
+  try {
+    const raw = readFileSync(pillStateFile(), "utf-8");
+    const parsed = JSON.parse(raw) as { x?: number; y?: number };
+    if (typeof parsed.x === "number" && typeof parsed.y === "number") return { x: parsed.x, y: parsed.y };
+  } catch { /* first run */ }
+  return null;
+}
+
+function savePillPosition(x: number, y: number): void {
+  try {
+    writeFileSync(pillStateFile(), JSON.stringify({ x, y }));
+  } catch { /* best effort */ }
+}
+
+function forwardTalkKey(ctrl: boolean, spaceDown: boolean): void {
+  try {
+    sidecar?.stdin?.write(`${JSON.stringify({ type: "talk_key", ctrl, space_down: spaceDown })}\n`);
+  } catch { /* sidecar absent in UI-only dev mode */ }
+}
 let quitting = false;
 let sidecarRestarts = 0;
 let sidecarRespawnTimer: ReturnType<typeof setTimeout> | null = null;
@@ -224,12 +247,13 @@ function createTakeoverPlane(): BrowserWindow {
 
 function createVoicePillWindow(): BrowserWindow {
   const { width, height } = screen.getPrimaryDisplay().workAreaSize;
-  const pillWidth = 380;
+  const pillWidth = 430;
+  const saved = loadPillPosition();
   const win = new BrowserWindow({
     width: pillWidth,
-    height: 64,
-    x: Math.round((width - pillWidth) / 2),
-    y: Math.max(0, height - 96),
+    height: 56,
+    x: saved?.x ?? Math.round((width - pillWidth) / 2),
+    y: saved?.y ?? Math.max(0, height - 84),
     frame: false,
     transparent: true,
     hasShadow: false,
@@ -237,9 +261,9 @@ function createVoicePillWindow(): BrowserWindow {
     skipTaskbar: true,
     fullscreenable: false,
     resizable: false,
-    movable: false,
+    movable: true,
     alwaysOnTop: true,
-    show: false,
+    show: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -249,10 +273,13 @@ function createVoicePillWindow(): BrowserWindow {
   });
   win.setAlwaysOnTop(true, "screen-saver");
   // Visible in every Space and over other apps — dictation works while the
-  // main window is minimized or buried.
+  // main window is minimized or buried. Draggable via -webkit-app-region.
   win.setVisibleOnAllWorkspaces(true);
-  win.setIgnoreMouseEvents(true, { forward: true });
   void win.loadFile(path.join(__dirname, "../src/voice-pill.html"));
+  win.on("moved", () => {
+    const [x, y] = win.getPosition();
+    savePillPosition(x, y);
+  });
   win.on("closed", () => {
     voicePillWindow = null;
   });
@@ -328,6 +355,22 @@ function registerShortcuts(): void {
 
 app.whenReady().then(() => {
   ipcMain.on("plane:hover", () => signalTakeover("hover"));
+  ipcMain.on("pill:stop", () => signalTakeover("panic"));
+  ipcMain.on("pill:mic-hold", (_event, held: boolean) => {
+    forwardTalkKey(true, Boolean(held));
+  });
+  ipcMain.on("pill:text-input", async () => {
+    const result = await dialog.showMessageBox(mainWindow!, {
+      type: "question",
+      title: "AutoCompute task",
+      message: "Type a task goal, or hold Ctrl+Space and speak instead.",
+      buttons: ["Cancel"],
+    });
+    void result;
+    mainWindow?.show();
+    mainWindow?.focus();
+    mainWindow?.webContents.send("autocompute:focus-goal", "");
+  });
   ipcMain.on("plane:click", () => signalTakeover("click"));
 
   mainWindow = createMainWindow();
